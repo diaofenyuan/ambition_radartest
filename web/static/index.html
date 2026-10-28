@@ -58,6 +58,16 @@
   .tag.err { color: var(--danger); border: 1px solid var(--danger); }
   .tag.warn { color: var(--warn); border: 1px solid var(--warn); }
   input[type=range] { width: 140px; }
+  /* 衰减数值：既是显示也是输入。宽度固定 + 右对齐，数字在 0↔89 之间变化时
+     不会带着滑杆左右跳动；去掉原生上下箭头，避免 56px 宽里挤成一团。 */
+  input.attnum { width: 56px; padding: 3px 6px; text-align: right; font-weight: 600;
+                 font-variant-numeric: tabular-nums; background: var(--panel2);
+                 color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+                 font-family: inherit; font-size: 13px; }
+  input.attnum:focus { outline: none; border-color: var(--accent); }
+  input.attnum::-webkit-outer-spin-button, input.attnum::-webkit-inner-spin-button {
+    -webkit-appearance: none; margin: 0; }
+  input.attnum { -moz-appearance: textfield; appearance: textfield; }
   .foot { color: var(--muted); font-size: 11px; padding: 4px 18px 14px; line-height: 1.7; }
   .dev { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
          padding: 8px 10px; margin: 8px 0; }
@@ -117,7 +127,9 @@
       <div class="kv"><span>发射设备</span><span id="infoDev">--</span></div>
       <div class="kv"><span>频点 / 带宽 / 规则功率</span><span id="infoRf">--</span></div>
       <div class="kv"><span>发射衰减</span>
-        <span><input type="range" id="infoAtt" min="0" max="89" value="40"> <b id="infoAttVal">40</b> dB</span></div>
+        <span><input type="range" id="infoAtt" min="0" max="89" value="40">
+        <input type="number" class="attnum" id="infoAttVal" min="0" max="89" step="1"
+               value="40" inputmode="numeric" title="可直接输入 0–89 dB，回车或点空白处生效"> dB</span></div>
       <div class="row">
         <button class="primary" id="infoStartBtn">开始发射</button>
         <button id="infoStopBtn">停止</button>
@@ -137,7 +149,9 @@
       <div class="kv"><span>发射设备</span><span id="jamDev">--</span></div>
       <div class="kv"><span>频点 / 带宽 / 规则功率</span><span id="jamRf">--</span></div>
       <div class="kv"><span>发射衰减</span>
-        <span><input type="range" id="jamAtt" min="0" max="89" value="40"> <b id="jamAttVal">40</b> dB</span></div>
+        <span><input type="range" id="jamAtt" min="0" max="89" value="40">
+        <input type="number" class="attnum" id="jamAttVal" min="0" max="89" step="1"
+               value="40" inputmode="numeric" title="可直接输入 0–89 dB，回车或点空白处生效"> dB</span></div>
       <div class="row">
         <label>干扰等级
           <select id="levelSel">
@@ -431,6 +445,8 @@ function renderLogs(logs) {
 const attPending = { info: false, jammer: false };
 const attTimer = { info: null, jammer: null };
 const attSeq = { info: 0, jammer: 0 };
+// 数字框正在被编辑：这段时间内不把服务端推送回写，否则打到一半就被旧值盖掉
+const attEditing = { info: false, jammer: false };
 
 function render(s) {
   const first = !state;
@@ -458,8 +474,9 @@ function render(s) {
   // 表现为"干扰等级无法切换"。
 
   // 下发在途时冻结数字：否则用户拖到一半，0.5s 的推送会把数字盖回旧值
-  if (!attPending.info) $("infoAttVal").textContent = s.info.attenuation_db;
-  if (!attPending.jammer) $("jamAttVal").textContent = s.jammer.attenuation_db;
+  // 正在键盘编辑时同理——否则输入框会在打字途中被推送复位
+  if (!attPending.info && !attEditing.info) $("infoAttVal").value = s.info.attenuation_db;
+  if (!attPending.jammer && !attEditing.jammer) $("jamAttVal").value = s.jammer.attenuation_db;
 
   $("infoRf").textContent = `${fmtFreq(s.info.freq_hz)} / ${fmtBw(s.info.bandwidth_hz)} / ${fmtDbm(s.info.power_dbm)}`;
   $("jamRf").textContent = `${fmtFreq(s.jammer.freq_hz)} / ${fmtBw(s.jammer.bandwidth_hz)} / ${fmtDbm(s.jammer.power_dbm)}`;
@@ -574,15 +591,45 @@ function scheduleAtt(wave, el) {
 }
 
 $("infoAtt").oninput = () => {
-  $("infoAttVal").textContent = $("infoAtt").value;
+  $("infoAttVal").value = $("infoAtt").value;
   scheduleAtt("info", $("infoAtt"));
 };
 $("jamAtt").oninput = () => {
-  $("jamAttVal").textContent = $("jamAtt").value;
+  $("jamAttVal").value = $("jamAtt").value;
   scheduleAtt("jammer", $("jamAtt"));
 };
 $("infoAtt").onchange = () => pushAtt("info", $("infoAtt"));
 $("jamAtt").onchange = () => pushAtt("jammer", $("jamAtt"));
+
+// 键盘输入衰减：校验通过才下发，绝不按键即发。
+// 输入 "60" 的中途会先出现 "6"，若按键即发，射频会从 60dB 瞬间跳到 6dB
+// （功率抬高 54dB），同一条桌上的接收板会被直接打饱和。
+function commitAttNumber(wave, numEl, rangeEl) {
+  const applied = parseFloat(rangeEl.value);
+  const raw = parseFloat(numEl.value);
+  const min = parseFloat(numEl.min), max = parseFloat(numEl.max);
+  if (!Number.isFinite(raw)) {      // 清空或非法输入：退回已生效值，不发请求
+    numEl.value = applied;
+    return;
+  }
+  const v = Math.min(max, Math.max(min, Math.round(raw)));
+  numEl.value = v;
+  if (v === applied) return;        // 值没变就不发，避免"回车 + 失焦"重复下发
+  rangeEl.value = v;                // 先同步滑杆，再按滑杆值下发（pushAtt 读的是 range）
+  pushAtt(wave, rangeEl);
+}
+
+function bindAttNumber(wave, numId, rangeId) {
+  const num = $(numId), range = $(rangeId);
+  num.addEventListener("focus", () => { attEditing[wave] = true; });
+  num.addEventListener("blur", () => {
+    attEditing[wave] = false;
+    commitAttNumber(wave, num, range);   // 失焦兜底：回车没触发 change 时也能落地
+  });
+  num.addEventListener("change", () => commitAttNumber(wave, num, range));
+}
+bindAttNumber("info", "infoAttVal", "infoAtt");
+bindAttNumber("jammer", "jamAttVal", "jamAtt");
 
 // ---- 状态更新：WebSocket 推送，断线自动回退轮询 ----
 // WebSocket 每 0.5s 推一次快照；若服务端缺少 websockets 库或连接中断，
