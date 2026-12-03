@@ -48,10 +48,10 @@ CMD_NAMES = {
 }
 INFO_CMDS = (CMD_ROBOT_POSITION, CMD_ROBOT_HP, CMD_ROBOT_AMMO, CMD_FIELD_STATUS, CMD_ROBOT_BUFF)
 
-# 各命令业务载荷字节数（2027 通信协议 V1.0.0 表 1-41 ~ 1-46）
+# 各命令业务载荷字节数（2026 通信协议 V2.0.0 表 1-44 ~ 1-49）
 CMD_PAYLOAD_LEN = {
     CMD_ROBOT_POSITION: 24, CMD_ROBOT_HP: 12, CMD_ROBOT_AMMO: 10,
-    CMD_FIELD_STATUS: 12, CMD_ROBOT_BUFF: 47, CMD_INTERFERENCE_KEY: 6,
+    CMD_FIELD_STATUS: 8, CMD_ROBOT_BUFF: 41, CMD_INTERFERENCE_KEY: 6,
 }
 
 # 密钥字符集：规则为"6 位数字字母组合"
@@ -117,7 +117,6 @@ class TxService:
         }
         self._coords = [random.randint(0, _FIELD_X_CM) if i % 2 == 0 else random.randint(0, _FIELD_Y_CM)
                         for i in range(12)]
-        self._zero_reserved_position()
 
         # ---- 发射链路 ----
         self._mods: Dict[Tuple[str, str], GfskModulator] = {}
@@ -202,14 +201,23 @@ class TxService:
             return {"uri": None, "model": "虚拟 SDR", "virtual": True}
         return {"uri": uri, "model": self._model_for_uri_locked(uri), "virtual": False}
 
+    def _tx_block_samples(self, wave: str) -> int:
+        mod = self.season.modulation
+        nominal_samples = mod.SAMPLE_RATE_HZ // self.season.cycles_per_sec
+        payload_bytes = (self.season.info_bytes_per_cycle if wave == "info"
+                         else self.season.jammer_bytes_per_cycle)
+        # 定长块至少要装下平均产出，否则跨周期余量会持续堆积。
+        waveform_samples = math.ceil(
+            payload_bytes * AIR_FRAME_LEN * 8 * mod.SAMPLES_PER_SYMBOL / AIR_PAYLOAD_LEN)
+        return max(nominal_samples, waveform_samples)
+
     def _make_backend(self, wave: str) -> TxBackend:
         uri = self._assignments.get(wave)
         if uri:
-            cycle_samples = self.season.modulation.SAMPLE_RATE_HZ // self.season.cycles_per_sec
             return PlutoTx(
                 uri,
                 underflow_gap_ms=self.devices.underflow_gap_ms,
-                block_samples=cycle_samples,
+                block_samples=self._tx_block_samples(wave),
             )
 
         def on_iq(iq: np.ndarray, wave: str = wave) -> None:
@@ -257,73 +265,38 @@ class TxService:
             for i in range(0, 12, 2):
                 self._coords[i] = max(0, min(_FIELD_X_CM, self._coords[i] + random.randint(-300, 300)))
                 self._coords[i + 1] = max(0, min(_FIELD_Y_CM, self._coords[i + 1] + random.randint(-200, 200)))
-            self._zero_reserved_position()
             return struct.pack("<12h", *self._coords)
         if cmd_id == CMD_ROBOT_HP:
-            # 表 1-42：重装/保留/3步/4步/保留/哨兵。工程与第 5 项均为保留位，必须为 0。
+            # 表 1-45：英雄/工程/3步/4步/保留/哨兵，第 5 项保留。
             hps = [random.randint(0, 600) for _ in range(6)]
-            hps[1] = 0
             hps[4] = 0
             return struct.pack("<6H", *hps)
         if cmd_id == CMD_ROBOT_AMMO:
-            # 表 1-43：重装/3步/4步/保留/哨兵。
-            ammos = [random.randint(0, 500) for _ in range(5)]
-            ammos[3] = 0
-            return struct.pack("<5H", *ammos)
+            return struct.pack("<5H", *(random.randint(0, 500) for _ in range(5)))
         if cmd_id == CMD_FIELD_STATUS:
-            # 表 1-44：两个 4 字节状态字。增益点是多值枚举，且"对方未控制对应阵地"
-            # 有独立编码（前哨/堡垒/基地为 4，中央高地为 3）；用 0~7 的随机数
-            # 会造出协议里不存在的占位值，接收端按位域解析会得到非法状态。
-            gauge = (
-                random.randint(0, 1)                    # bit0 对方补给区激活
-                | random.choice((0, 1, 2, 3, 4)) << 1   # bit1-3 R 堡垒增益点
-                | random.choice((0, 1, 2, 3, 4)) << 4   # bit4-6 B 堡垒增益点
-                | random.choice((0, 1, 2, 3, 4)) << 7   # bit7-9 R 基地增益点
-                | random.choice((0, 1, 2, 3, 4)) << 10  # bit10-12 B 基地增益点
-                | random.randint(0, 1) << 13            # bit13 对方制高点
-                | random.choice((0, 1, 2, 3)) << 14     # bit14-15 R 中央高地
-                | random.choice((0, 1, 2, 3)) << 16     # bit16-17 B 中央高地
-                | random.choice((0, 1, 2, 3, 4)) << 18  # bit18-20 R 前哨
-                | random.choice((0, 1, 2, 3, 4)) << 21  # bit21-23 B 前哨
+            # 表 1-47：中央高地与前哨站的占领状态只使用 0、1、2。
+            flags = (
+                random.randint(0, 1)               # bit0 补给区占领
+                | random.randint(0, 2) << 1        # bit1-2 中央高地
+                | random.randint(0, 1) << 3        # bit3 梯形高地
+                | random.randint(0, 3) << 4        # bit4-5 堡垒增益点
+                | random.randint(0, 2) << 6        # bit6-7 前哨站增益点
+                | random.randint(0, 1) << 8        # bit8 基地增益点
+                | random.randint(0, 0x7F) << 9     # bit9-15 场地交互模块卡
             )
-            terrain = (
-                random.randint(0, (1 << 22) - 1)        # bit0-21 地形跨越检测点（逐位 0/1）
-                | random.randint(0, 2) << 22            # bit22-23 R 前哨阵地控制
-                | random.randint(0, 2) << 24            # bit24-25 B 前哨阵地控制
-                | random.randint(0, 2) << 26            # bit26-27 R 基地阵地控制
-                | random.randint(0, 2) << 28            # bit28-29 B 基地阵地控制
-            )
-            return struct.pack("<HHII", random.randint(0, 2000), 2000, gauge, terrain)
+            return struct.pack("<HHI", random.randint(0, 2000), 2000, flags)
         if cmd_id == CMD_ROBOT_BUFF:
-            # 表 1-45：5 个 7B 增益槽（重装/保留/3步/4步/哨兵）+ 6B 状态 + 6B 加固圆，共 47B。
+            # 表 1-48：5 台机器人各 7B 增益，尾部 6B 为哨兵姿态和各机器人主要状态。
             buf = bytearray()
-            for slot in range(5):
-                if slot == 1:  # 工程位保留，不能填随机增益
-                    buf += bytes(7)
-                    continue
+            for _ in range(5):
                 buf += struct.pack("<BHBBH", random.randint(0, 100), random.randint(0, 50),
                                    random.randint(0, 100), random.randint(0, 100), random.randint(0, 100))
-            # 状态区 6B 全是枚举：哨兵姿态 1~6，主要状态 0~3，第 2 项保留。
-            buf.append(random.randint(1, 6))                      # 35 哨兵当前姿态
-            buf.append(random.randint(0, 3))                      # 36 重装主要状态
-            buf.append(0)                                         # 37 保留位
-            buf += bytes(random.randint(0, 3) for _ in range(3))  # 38-40 3步/4步/哨兵状态
-            # 41-46 自定义装甲加固圆（x, y, r 单位 mm），半径 0 表示暂无加固情报。
-            # 多数帧保持 0，偶尔给出一个合法圆面用于接收端联调。
-            if random.random() < 0.3:
-                buf += struct.pack("<HHH", random.randint(0, 300), random.randint(0, 200),
-                                   random.randint(10, 80))
-            else:
-                buf += struct.pack("<HHH", 0, 0, 0)
+            buf.append(random.randint(1, 6))
+            buf += bytes(random.randint(0, 3) for _ in range(5))
             return bytes(buf)
         if cmd_id == CMD_INTERFERENCE_KEY:
             return self._random_key()
         raise ValueError(f"未知命令 {hex(cmd_id)}")
-
-    def _zero_reserved_position(self) -> None:
-        """表 1-41：第 2、5 组坐标（工程/空中位）为保留位，随机游走与初始化后都要清零。"""
-        for idx in (2, 3, 8, 9):
-            self._coords[idx] = 0
 
     def _random_key(self) -> bytes:
         """规则：6 位数字字母组合密钥。"""
@@ -333,7 +306,8 @@ class TxService:
     # ==================== 发射线程 ====================
 
     def _engine_loop(self, wave: str, run_id: int) -> None:
-        period = 1.0 / self.season.cycles_per_sec
+        period = max(1.0 / self.season.cycles_per_sec,
+                     self._tx_block_samples(wave) / self.season.modulation.SAMPLE_RATE_HZ)
         builder = SerialFrameBuilder()
         # 空口流按 15 字节连续切片且跨周期保留余量（规则附录 1：数据流连续切分）
         chunker = AirStreamChunker(
@@ -352,14 +326,8 @@ class TxService:
                 stream = self._build_info_stream(builder)
             else:
                 stream = self._build_jammer_stream(builder, idx)
-            iq = modulate_air_packets(chunker.feed(stream), self._modulator(wave))
-            # 不在这里补零到整周期：补零会把 9 包周期（91368 采样）抬到 100000，
-            # 而每 3 个周期一次的 10 包周期本身就是 101520，平均产出 100507
-            # 大于设备消耗的 100000——实测 300 周期积压 152 ms 且持续增长，
-            # 发出去的内容会越来越滞后。留原始长度，块尾补零由后端统一做。
-            # 调制器状态故意不复位：复位会让下一周期首符号从半频偏起步，
-            # 而接收端做的是跨周期连续的符号定时。
-            return iq
+            # 保留原始采样数和调制状态，定长块的补零与余量由真机后端处理。
+            return modulate_air_packets(chunker.feed(stream), self._modulator(wave))
 
         # 单工作线程：调制状态（builder.seq、chunker 余量、调制器相位）只在它里面推进，
         # 主线程不并发构建，避免 seq 乱序和相位错位。
@@ -403,13 +371,13 @@ class TxService:
                         else:
                             self.jammer_running = False
                     break
+                time.sleep(max(0.0, next_tick - time.monotonic()))
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
-            time.sleep(max(0.0, next_tick - time.monotonic()))
         self._log(f"{wave} 发射已停止")
 
     def _build_info_stream(self, builder: SerialFrameBuilder) -> bytes:
-        """信息波周期流：150B，全部为 0x0A01~0x0A05 有效帧（各命令 10Hz）。
+        """信息波周期流：140B，默认全部为 0x0A01~0x0A05 有效帧（各命令 10Hz）。
 
         关闭的命令位用等长随机字节占位：保持字节速率与官方一致，
         同时保留"关闭包位填随机字节"的接收压测能力。
@@ -737,9 +705,7 @@ class TxService:
     def _capacity_snapshot(self) -> dict:
         """核算信息波业务字节能否塞进一个空口周期。
 
-        2027 协议把 0x0A04/0x0A05 加长后，5 条命令合计 150B/周期；空口包 27B
-        只装 15B 载荷，等效放大 1.8 倍。2027 规则手册尚未给出新的比特率/空口格式，
-        这里只做核算并把差距显式暴露，不改动射频参数。
+        空口包 27B 装 15B 载荷。按连续切片后的平均耗时核算，单周期余量可跨周期发送。
         """
         mod = self.season.modulation
         payload_bytes = self.season.info_bytes_per_cycle
@@ -753,8 +719,7 @@ class TxService:
         if not ok:
             note = (f"信息波 {payload_bytes}B/{budget_s * 1000:.0f}ms 需 {required_bps:.0f} bps，"
                     f"当前码率 {mod.bit_rate_hz:.1f} bps（{air_seconds * 1000:.2f}ms/周期），"
-                    f"实际将以 {budget_s / air_seconds * 100:.1f}% 实时发送；"
-                    f"待 2027 规则手册确认空口/比特率参数")
+                    f"按空口耗时以 {1.0 / air_seconds:.2f} Hz 发送")
         return {
             "payload_bytes": payload_bytes,
             "air_bytes": round(air_bytes, 1),
@@ -784,11 +749,11 @@ class TxService:
                     "sensitivity": round(2 * math.pi * p.freq_deviation_hz / mod.SAMPLE_RATE_HZ, 4),
                 })
         return {
-            "source": "雷达业务帧：通信协议 V1.0.0 §1.5 · 射频/空口：规则手册 V2.2.0 表 5-23/附录 1",
+            "source": "通信协议 V2.0.0 §1.6 · 规则手册 V2.2.0 表 5-23／附录 1",
             "modulation": "2-GFSK · SPS=47 · BT=0.35 · 采样率 1MS/s · 无前导码/白化/FEC",
             "access_code_info": self.season.access_code_info.hex().upper(),
             "access_code_interfere": self.season.access_code_interfere.hex().upper(),
-            "info_rate": "1500 B/s · 0x0A01~0x0A05 全有效数据 · 各命令 10Hz（150B/周期）",
+            "info_rate": "1400 B/s · 0x0A01~0x0A05 全有效数据 · 各命令 10Hz（140B/周期）",
             "jammer_rate": "1350 B/s · 0x0A06 10Hz + 随机填充",
             "capacity": self._capacity_snapshot(),
             "profiles": profiles,
