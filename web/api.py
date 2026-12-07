@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -54,6 +56,38 @@ class AttenuationBody(BaseModel):
 class DeviceRoleBody(BaseModel):
     uri: str = Field(..., min_length=1, max_length=256)
     role: str | None = None
+
+
+class InfoSourceBody(BaseModel):
+    source: str
+
+
+class ReplayCompanionBody(BaseModel):
+    filename: str = ""
+    metadata: dict[str, Any]
+    recording_id: int | None = Field(None, ge=1)
+
+
+class ReplayConfigBody(BaseModel):
+    loop: bool | None = None
+    auto_normalize: bool | None = None
+    dc_remove: bool | None = None
+    use_recording_rf: bool | None = None
+    locked_segment: int | None = Field(None, ge=0)
+    clear_segment_lock: bool = False
+    sample_rate_hz: int | None = None
+    freq_hz: int | None = None
+    bandwidth_hz: int | None = None
+    clear_rf_override: bool = False
+
+
+class ReplaySeekBody(BaseModel):
+    position_s: float = Field(..., ge=0.0)
+
+
+class ReplaySegmentBody(BaseModel):
+    segment_index: int = Field(..., ge=0)
+    lock: bool | None = None
 
 
 def create_app(service: TxService, on_ui_closed: Callable[[], None] | None = None) -> FastAPI:
@@ -97,10 +131,13 @@ def create_app(service: TxService, on_ui_closed: Callable[[], None] | None = Non
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
 
     @app.get("/api/state")
-    async def state(ui_session: str | None = Query(None, min_length=1, max_length=64)):
+    async def state(
+        ui_session: str | None = Query(None, min_length=1, max_length=64),
+        include_waterfall: bool = Query(False),
+    ):
         if ui_session is not None:
             sessions.touch(ui_session)
-        return service.snapshot()
+        return service.snapshot(include_waterfall=include_waterfall)
 
     @app.post("/api/ui/{session_id}/close")
     async def close_ui(session_id: str):
@@ -140,6 +177,98 @@ def create_app(service: TxService, on_ui_closed: Callable[[], None] | None = Non
     @app.post("/api/info/stop")
     def info_stop():
         service.stop("info")
+        return {"ok": True}
+
+    @app.post("/api/info/source")
+    def info_source(body: InfoSourceBody):
+        _call(service.set_info_source, body.source)
+        return {"ok": True}
+
+    @app.post("/api/info/replay/upload")
+    async def info_replay_upload(
+        request: Request,
+        filename: str = Query(..., min_length=1, max_length=256),
+        sample_rate_hz: int | None = Query(None, ge=520_833, le=61_440_000),
+        freq_hz: int | None = Query(None, ge=70_000_000, le=6_000_000_000),
+        bandwidth_hz: int | None = Query(None, ge=50_000, le=56_000_000),
+        switch_to_replay: bool = Query(True),
+    ):
+        safe_name = Path(filename).name
+        if not safe_name:
+            raise HTTPException(status_code=400, detail="文件名无效")
+        staging_path = _call(service.allocate_replay_upload_path, safe_name)
+        written = 0
+        try:
+            with staging_path.open("wb") as fh:
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    await asyncio.to_thread(fh.write, chunk)
+                    written += len(chunk)
+            if written < 8:
+                raise ValueError("上传的实录文件为空或不足 1 个 complex64 采样点（8 字节）")
+            replay = await asyncio.to_thread(
+                service.load_replay_file,
+                staging_path,
+                safe_name,
+                sample_rate_hz=sample_rate_hz,
+                freq_hz=freq_hz,
+                bandwidth_hz=bandwidth_hz,
+                switch_to_replay=switch_to_replay,
+            )
+            return {"ok": True, "replay": replay}
+        except ValueError as exc:
+            try:
+                if staging_path.exists():
+                    os.unlink(staging_path)
+            except OSError:
+                pass
+            raise HTTPException(status_code=400, detail=str(exc))
+        except Exception:
+            try:
+                if staging_path.exists():
+                    os.unlink(staging_path)
+            except OSError:
+                pass
+            raise
+
+    @app.post("/api/info/replay/companion")
+    def info_replay_companion(body: ReplayCompanionBody):
+        replay = _call(
+            service.apply_replay_companion, body.metadata, body.filename, recording_id=body.recording_id,
+        )
+        return {"ok": True, "replay": replay}
+
+    @app.post("/api/info/replay/config")
+    def info_replay_config(body: ReplayConfigBody):
+        replay = _call(
+            service.configure_replay,
+            loop=body.loop,
+            auto_normalize=body.auto_normalize,
+            dc_remove=body.dc_remove,
+            use_recording_rf=body.use_recording_rf,
+            locked_segment=body.locked_segment,
+            clear_segment_lock=body.clear_segment_lock,
+            sample_rate_hz=body.sample_rate_hz,
+            freq_hz=body.freq_hz,
+            bandwidth_hz=body.bandwidth_hz,
+            clear_rf_override=body.clear_rf_override,
+        )
+        return {"ok": True, "replay": replay}
+
+    @app.post("/api/info/replay/seek")
+    def info_replay_seek(body: ReplaySeekBody):
+        replay = _call(service.seek_replay, body.position_s)
+        return {"ok": True, "replay": replay}
+
+    @app.post("/api/info/replay/segment")
+    def info_replay_segment(body: ReplaySegmentBody):
+        replay = _call(service.seek_replay_segment, body.segment_index, lock=body.lock)
+        return {"ok": True, "replay": replay}
+
+    @app.delete("/api/info/replay")
+    def info_replay_delete():
+        _call(service.unload_replay)
         return {"ok": True}
 
     @app.post("/api/jammer/start")
@@ -190,14 +319,17 @@ def create_app(service: TxService, on_ui_closed: Callable[[], None] | None = Non
     @app.websocket("/ws")
     async def ws_push(websocket: WebSocket,
                       ui_session: str | None = Query(None, min_length=1, max_length=64)):
-        """每 0.5 s 推送一次状态快照，界面无需轮询。"""
+        """每 0.2 s 推送一次状态与实时频谱快照，首帧附带完整瀑布图历史。"""
         await websocket.accept()
+        first = True
         try:
             while True:
                 if ui_session is not None:
                     sessions.touch(ui_session)
-                await websocket.send_text(json.dumps(service.snapshot(), ensure_ascii=False))
-                await asyncio.sleep(0.5)
+                snap = service.snapshot(include_waterfall=first)
+                first = False
+                await websocket.send_text(json.dumps(snap, ensure_ascii=False))
+                await asyncio.sleep(0.2)
         except (WebSocketDisconnect, RuntimeError, ConnectionError):
             # 客户端直接关页/断网时，send 可能抛 RuntimeError/ConnectionError 而不是
             # WebSocketDisconnect；推送循环直接结束即可，不必让异常冒泡刷栈

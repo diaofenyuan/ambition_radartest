@@ -53,7 +53,7 @@
   .logbox { height: 240px; overflow-y: auto; background: #0c1015; border: 1px solid var(--line);
             border-radius: 8px; padding: 8px; font-family: Consolas, monospace; font-size: 12px; }
   .logbox div { padding: 1px 0; color: var(--muted); white-space: pre-wrap; word-break: break-all; }
-  .tag { padding: 2px 8px; border-radius: 8px; font-size: 11px; background: var(--panel2); }
+  .tag { padding: 2px 8px; border-radius: 8px; font-size: 11px; background: var(--panel2); white-space: nowrap; }
   .tag.ok { color: var(--ok); border: 1px solid var(--ok); }
   .tag.err { color: var(--danger); border: 1px solid var(--danger); }
   .tag.warn { color: var(--warn); border: 1px solid var(--warn); }
@@ -77,6 +77,159 @@
   .dev .uri { margin: 3px 0 6px; }
   .dev select { width: 100%; }
   .empty { color: var(--muted); font-size: 12px; padding: 6px 0; }
+  .hidden { display: none !important; }
+  #cmdList { max-height: 360px; overflow-y: auto; padding-right: 4px; }
+
+  /* 信息波信号源切换与实录回放 */
+  .seg { display: inline-flex; background: #0d1218; border: 1px solid var(--line);
+         border-radius: 7px; padding: 2px; gap: 2px; margin-left: auto; }
+  .seg button { border: 0; background: transparent; color: var(--muted);
+                padding: 4px 10px; border-radius: 5px; font-size: 12px; }
+  .seg button.active { background: var(--accent); color: #fff; font-weight: 600; }
+  .upload-zone { display: flex; flex-direction: column; gap: 8px; padding: 10px;
+                 background: #131a22; border: 1.5px dashed #3b4b5c; border-radius: 8px;
+                 transition: border-color .15s, background-color .15s, box-shadow .15s; }
+  .upload-zone.drag-over { border-color: var(--accent); background: #162434;
+                           box-shadow: 0 0 0 2px #4c8dff33 inset; }
+  .drop-banner { font-size: 12px; color: var(--text); display: flex; align-items: center;
+                 justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .drop-banner small { color: var(--muted); font-size: 11px; }
+  .upload-zone input[type=file] { width: 100%; font-size: 12px; color: var(--muted); }
+  .upload-progress { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--accent); }
+  .upload-progress progress { flex: 1; height: 8px; accent-color: var(--accent); }
+  .seg-list { margin-top: 8px; display: flex; flex-direction: column; gap: 5px;
+              max-height: 150px; overflow-y: auto; }
+  .seg-item { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+              padding: 5px 8px; background: var(--panel2); border: 1px solid var(--line);
+              border-radius: 6px; font-size: 11px; }
+  .seg-item.active { border-color: var(--accent); background: #1a2736; }
+  .seg-item.locked { border-color: var(--ok); box-shadow: inset 0 0 0 1px #37c97844; }
+  .seg-item .seg-info { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center;
+                        font-variant-numeric: tabular-nums; }
+  .seg-item .seg-btns { display: inline-flex; gap: 4px; flex-shrink: 0; }
+  .seg-item button { padding: 2px 7px; font-size: 11px; }
+  .replay-seek { display: flex; align-items: center; gap: 8px; margin: 8px 0 4px; }
+  .replay-seek input[type=range] { flex: 1; width: auto; accent-color: var(--accent); }
+  .replay-seek span { font-family: Consolas, monospace; font-size: 11px; color: var(--muted);
+                      white-space: nowrap; font-variant-numeric: tabular-nums; }
+  details.replay-adv { margin-top: 8px; padding: 6px 8px; background: var(--panel2);
+                       border: 1px solid var(--line); border-radius: 6px; }
+  details.replay-adv summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  .adv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 8px; }
+  .adv-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 11px; color: var(--muted); }
+  .adv-grid input { width: 100%; background: #141a21; color: var(--text);
+                    border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; font-size: 12px; }
+
+  /* 无线电波图监看带（参考 rm_radarmaster 双路频谱 + 双路瀑布图设计） */
+  .waveband { margin: 0 18px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .tx-summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  @media (max-width: 960px) { .tx-summary-grid { grid-template-columns: 1fr; } }
+  .tx-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; }
+  .tx-card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+  .tx-card-title { font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 7px; }
+  .tx-swatch { display: inline-block; width: 4px; height: 14px; border-radius: 2px; background: #3b9eff; }
+  .tx-swatch.jam { background: #26c983; }
+  .tx-state { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); }
+  .tx-state.on { color: var(--ok); }
+  .tx-state.warn { color: var(--warn); }
+  .tx-kv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+  .tx-kv { display: flex; align-items: center; justify-content: space-between; gap: 8px;
+           background: var(--panel2); border: 1px solid #26313d; border-radius: 6px; padding: 6px 10px; }
+  .tx-kv span { color: var(--muted); font-size: 12px; }
+  .tx-kv b { font-size: 12px; font-variant-numeric: tabular-nums; font-family: Consolas, monospace; }
+
+  .spec-panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  .spec-head { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+               padding: 9px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  .spec-head h2 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 8px; }
+  .spec-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; }
+  .spec-tools select { padding: 3px 7px; font-size: 12px; }
+  .spec-tools button { padding: 3px 9px; font-size: 11px; }
+  .spec-body { margin: 10px 12px 12px; padding: 10px 12px 8px; border-radius: 6px;
+               background: #0e1a23; border: 1px solid #203445; }
+  .spec-legend { display: flex; align-items: center; gap: 16px; font-size: 11px; color: #b7c8d6; margin-bottom: 6px; flex-wrap: wrap; }
+  .spec-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .spec-legend i { display: inline-block; width: 14px; height: 2px; border-radius: 1px; background: #3b9eff; }
+  .spec-legend i.jam { background: #26c983; }
+  .spec-legend i.hold { border-top: 1.5px dashed #9dc8ff; background: transparent; height: 0; }
+  .spec-legend small { margin-left: auto; color: #8da5b9; font-size: 11px; }
+  .spec-plot-area { display: flex; align-items: stretch; position: relative; height: 215px; }
+  .spec-y-axis { position: relative; flex: 0 0 42px; color: #8fa6b9; font-size: 10px; font-family: Consolas, monospace; }
+  .spec-y-axis span { position: absolute; right: 6px; transform: translateY(-50%); white-space: nowrap; }
+  .spec-y-axis span:nth-child(1) { top: 12.5%; }
+  .spec-y-axis span:nth-child(2) { top: 31.25%; }
+  .spec-y-axis span:nth-child(3) { top: 50%; }
+  .spec-y-axis span:nth-child(4) { top: 68.75%; }
+  .spec-y-axis span:nth-child(5) { top: 87.5%; }
+  .spec-plot-wrap { position: relative; flex: 1; min-width: 0; cursor: crosshair; }
+  .spec-svg { width: 100%; height: 100%; display: block; background: #0c1720; border-radius: 4px; }
+  .spec-svg .grid-line { stroke: #233849; stroke-width: 1; }
+  .spec-svg .grid-minor { stroke: #182937; stroke-width: 0.7; }
+  .spec-svg .rule-line.info { stroke: #3b9eff66; stroke-width: 1; stroke-dasharray: 4 4; }
+  .spec-svg .rule-line.jam { stroke: #26c98359; stroke-width: 1; stroke-dasharray: 4 4; }
+  .spec-svg .trace-info { fill: none; stroke: #47a8ff; stroke-width: 1.8; vector-effect: non-scaling-stroke; }
+  .spec-svg .trace-jam { fill: none; stroke: #2cd48b; stroke-width: 1.8; vector-effect: non-scaling-stroke; }
+  .spec-svg .trace-hold-info { fill: none; stroke: #74c4ff88; stroke-width: 1.1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+  .spec-svg .trace-hold-jam { fill: none; stroke: #5ce0a888; stroke-width: 1.1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+  .spec-svg .peak-line-info { stroke: #47a8ff; stroke-dasharray: 5 4; stroke-width: 1; }
+  .spec-svg .peak-line-jam { stroke: #2cd48b; stroke-dasharray: 5 4; stroke-width: 1; }
+  .spec-svg .peak-dot-info { fill: #47a8ff; stroke: #fff; stroke-width: 1.4; }
+  .spec-svg .peak-dot-jam { fill: #2cd48b; stroke: #fff; stroke-width: 1.4; }
+  .spec-svg .cross-line { stroke: #e2edf899; stroke-width: 0.9; stroke-dasharray: 3 3; pointer-events: none; }
+  .spec-tooltip { position: absolute; z-index: 5; pointer-events: none; min-width: 150px;
+                  padding: 6px 8px; border-radius: 6px; background: #0a141ee8;
+                  border: 1px solid #35546e; color: #dce8f2; font-family: Consolas, monospace;
+                  font-size: 11px; line-height: 1.5; box-shadow: 0 6px 18px #00000070; }
+  .spec-tooltip .tt-freq { color: #fff; font-weight: 600; border-bottom: 1px solid #22384a;
+                           margin-bottom: 3px; padding-bottom: 2px; }
+  .spec-tooltip .tt-info { color: #74c4ff; }
+  .spec-tooltip .tt-jam { color: #5ce0a8; }
+  .spec-rule-label { position: absolute; transform: translateX(-50%); font-size: 10px; line-height: 1;
+                     font-family: Consolas, monospace; font-variant-numeric: tabular-nums;
+                     pointer-events: auto; cursor: help; white-space: nowrap; }
+  .spec-rule-label.info { top: 4px; color: #74c4ff; }
+  .spec-rule-label.jam { bottom: 4px; color: #78d4af; }
+  .spec-empty { position: absolute; inset: 0; pointer-events: none; display: flex; flex-direction: column;
+                align-items: center; justify-content: center; gap: 4px; color: #8da4b8; font-size: 12px; }
+  .freq-ticks { position: relative; height: 20px; color: #9db4c7; font-family: Consolas, monospace;
+                font-size: 10px; font-variant-numeric: tabular-nums; }
+  .freq-ticks span { position: absolute; top: 4px; transform: translateX(-50%); white-space: nowrap; }
+  .freq-ticks span:first-child { transform: translateX(0); }
+  .freq-ticks span:last-child { transform: translateX(-100%); }
+  .freq-ticks span.is-center { color: #74c4ff; font-weight: 600; }
+  .freq-ticks span.is-center.jam { color: #5ce0a8; }
+  .spec-x-axis { margin-left: 42px; }
+  .spec-caption { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px;
+                  margin: 2px 0 0 42px; color: #8fa6b9; font-size: 11px; font-variant-numeric: tabular-nums; }
+
+  .wf-stack { display: flex; flex-direction: column; gap: 10px; }
+  .wf-card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 8px; }
+  .wf-head { display: flex; align-items: center; gap: 10px; margin-bottom: 7px; flex-wrap: wrap; }
+  .wf-head strong { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+  .wf-freq { color: var(--muted); font-family: Consolas, monospace; font-size: 11px; }
+  .wf-state { margin-left: auto; padding: 2px 8px; border-radius: 6px; font-size: 11px;
+              background: var(--panel2); border: 1px solid var(--line); color: var(--muted); }
+  .wf-state.has-data { color: var(--ok); border-color: #256f49; background: #142a20; }
+  .wf-plot { display: grid; grid-template-columns: 38px minmax(0, 1fr) 40px; gap: 8px; height: 106px; }
+  .wf-time-axis { display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+                  padding: 2px 0; color: var(--muted); font-size: 10px; }
+  .wf-canvas-wrap { position: relative; overflow: hidden; border-radius: 5px;
+                    background: #0b1c2c; border: 1px solid #244254; }
+  .wf-canvas { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  .wf-grid { position: absolute; inset: 0; pointer-events: none;
+             background-image: linear-gradient(to right, #b4d5ee14 1px, transparent 1px),
+                               linear-gradient(to bottom, #b4d5ee14 1px, transparent 1px);
+             background-size: 25% 100%, 100% 25%; }
+  .wf-center { position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px dashed #c9dfed88; pointer-events: none; }
+  .wf-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center;
+              justify-content: center; gap: 2px; color: #9db4c7; font-size: 12px; pointer-events: none; }
+  .wf-empty small { color: #6e889e; font-size: 11px; }
+  .wf-colorbar { display: flex; gap: 5px; color: var(--muted); font-family: Consolas, monospace; font-size: 10px; }
+  .wf-colorbar i { display: block; width: 10px; border-radius: 2px; border: 1px solid #253b4f; }
+  .wf-colorbar > div { display: flex; flex-direction: column; justify-content: space-between; }
+  .wf-x-axis { margin: 2px 48px 0 46px; }
+  .wf-caption { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px;
+                margin: 0 48px 0 46px; color: var(--muted); font-size: 10px; }
 
   /* 无线电规则核对带 */
   .rulesband { margin: 0 18px 4px; }
@@ -103,7 +256,6 @@
 <body>
 <header>
   <h1>雷达无线电自测模拟发射系统</h1>
-  <span class="badge" id="seasonBadge">赛季 --</span>
   <span class="badge" id="modeBadge">模式 --</span>
   <span class="badge" id="srcBadge">生效波源 --</span>
   <span class="badge" id="ruleBadge">规则核对 --</span>
@@ -123,7 +275,12 @@
   <section>
     <div class="card">
       <h2><span class="dot" id="infoDot"></span>信息波发射
-        <span class="tag" id="infoRunTag">已停止</span></h2>
+        <span class="tag" id="infoRunTag">已停止</span>
+        <div class="seg" role="tablist" aria-label="信息波信号源">
+          <button type="button" id="srcSimBtn" class="active">模拟数据</button>
+          <button type="button" id="srcReplayBtn">无线电实录</button>
+        </div>
+      </h2>
       <div class="kv"><span>发射设备</span><span id="infoDev">--</span></div>
       <div class="kv"><span>频点 / 带宽 / 规则功率</span><span id="infoRf">--</span></div>
       <div class="kv"><span>发射衰减</span>
@@ -135,9 +292,78 @@
         <button id="infoStopBtn">停止</button>
       </div>
     </div>
-    <div class="card">
+
+    <!-- 模拟数据模式：业务命令编辑 -->
+    <div class="card" id="infoCmdCard">
       <h2>信息波业务命令（0x0A01 ~ 0x0A05）</h2>
       <div id="cmdList"></div>
+    </div>
+
+    <!-- 实录模式：浏览器拖拽/选择上传与回放控制 -->
+    <div class="card hidden" id="infoReplayCard">
+      <h2>信息波无线电实录 <span class="tag" id="replayStateTag">未加载</span></h2>
+      <div class="upload-zone" id="replayDropZone">
+        <div class="drop-banner">
+          <b>拖入 .fc32 / .c64 / .iq 与配套 .json 到此处自动加载</b>
+          <small>支持同时拖入两个文件，或单独补充 .json</small>
+        </div>
+        <input type="file" id="replayFileInput" accept=".fc32,.c64,.iq,.bin,.json" multiple>
+        <div class="row" style="margin:0">
+          <button type="button" class="primary" id="replayUploadBtn" disabled>上传并加载实录</button>
+          <button type="button" id="replayCompBtn" disabled title="为已加载实录补充或替换配套 JSON 参数">补充配套 JSON</button>
+          <input type="file" id="replayCompInput" accept=".json" class="hidden">
+          <button type="button" id="replayUnloadBtn" disabled>卸载</button>
+        </div>
+        <div class="upload-progress hidden" id="replayUploadProg">
+          <progress id="replayProgBar" max="100" value="0"></progress>
+          <span id="replayProgText">0%</span>
+          <button type="button" id="replayCancelBtn" style="padding:2px 8px;font-size:11px">取消</button>
+        </div>
+        <div id="replayFileHint" style="font-size:11px;color:var(--muted)">
+          支持小端 complex64（.fc32 / .c64 / .iq），可配合 rm_radarmaster 录制 JSON 或测试包 manifest.json 自动恢复频点与采样率。
+        </div>
+      </div>
+
+      <div id="replayMetaBox" style="margin-top:8px">
+        <div class="kv"><span>当前实录</span><span id="replayName">未加载</span></div>
+        <div class="kv"><span>配套参数 / 分段</span><span id="replayCompanion">--</span></div>
+        <div class="kv"><span>时长 / 采样率</span><span id="replayDuration">--</span></div>
+        <div class="kv"><span>幅度 / 增益</span><span id="replayAmp">--</span></div>
+      </div>
+
+      <div class="replay-seek">
+        <span id="replayPosText">00:00.0</span>
+        <input type="range" id="replaySeekRange" min="0" max="1000" value="0" disabled>
+        <span id="replayTotalText">00:00.0</span>
+      </div>
+
+      <div class="row">
+        <label class="chk"><input type="checkbox" id="replayLoopChk" checked> 循环播放</label>
+        <label class="chk" title="按 99.5% 分位幅度自动归一化到 ±0.85 并保相限幅，避免 Pluto DAC 溢出"><input type="checkbox" id="replayNormChk" checked> 自动归一化</label>
+        <label class="chk" title="去除每块 IQ 直流均值，抑制中心直流尖峰与本振泄漏"><input type="checkbox" id="replayDcChk" checked> 去直流(DC)</label>
+        <label class="chk" title="若配套 JSON 含录制频点/带宽则按实录发射，关闭则使用当前阵营规则频点"><input type="checkbox" id="replayUseRfChk" checked> 跟随实录频点</label>
+      </div>
+
+      <div class="seg-list hidden" id="replaySegBox"></div>
+
+      <details class="replay-adv">
+        <summary>高级参数覆盖（无配套 JSON 时可手动设置）</summary>
+        <div class="adv-grid">
+          <label>采样率 (Hz)
+            <input type="number" id="replaySrInput" min="520833" max="61440000" step="1" placeholder="1000000">
+          </label>
+          <label>中心频点 (MHz)
+            <input type="number" id="replayFreqInput" min="70" max="6000" step="0.01" placeholder="跟随规则/实录">
+          </label>
+          <label>带宽 (kHz)
+            <input type="number" id="replayBwInput" min="50" max="56000" step="10" placeholder="跟随规则/实录">
+          </label>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button type="button" id="replayAdvApplyBtn">应用参数</button>
+          <button type="button" id="replayAdvResetBtn">恢复自动</button>
+        </div>
+      </details>
     </div>
   </section>
 
@@ -214,6 +440,144 @@
   </section>
 </main>
 
+<!-- 无线电波图监看带：实录回放与模拟发射统一展示 -->
+<section class="waveband" aria-label="无线电波图监看">
+  <div class="tx-summary-grid">
+    <div class="tx-card">
+      <div class="tx-card-head">
+        <div class="tx-card-title"><i class="tx-swatch"></i>TX1 信息波发射通道</div>
+        <span class="tx-state" id="wfInfoState"><span class="dot" id="wfInfoDot"></span><span id="wfInfoStateText">未发射</span></span>
+      </div>
+      <div class="tx-kv-grid">
+        <div class="tx-kv"><span>中心频率</span><b id="wfInfoFreq">-- MHz</b></div>
+        <div class="tx-kv"><span>采样功率</span><b id="wfInfoPower">--</b></div>
+        <div class="tx-kv"><span>信号源 / 采样率</span><b id="wfInfoRate">--</b></div>
+        <div class="tx-kv"><span>最近更新</span><b id="wfInfoUpdated">等待数据</b></div>
+      </div>
+    </div>
+    <div class="tx-card">
+      <div class="tx-card-head">
+        <div class="tx-card-title"><i class="tx-swatch jam"></i>TX2 干扰波发射通道</div>
+        <span class="tx-state" id="wfJamState"><span class="dot" id="wfJamDot"></span><span id="wfJamStateText">未发射</span></span>
+      </div>
+      <div class="tx-kv-grid">
+        <div class="tx-kv"><span>中心频率</span><b id="wfJamFreq">-- MHz</b></div>
+        <div class="tx-kv"><span>采样功率</span><b id="wfJamPower">--</b></div>
+        <div class="tx-kv"><span>信号源 / 采样率</span><b id="wfJamRate">--</b></div>
+        <div class="tx-kv"><span>最近更新</span><b id="wfJamUpdated">等待数据</b></div>
+      </div>
+    </div>
+  </div>
+
+  <div class="spec-panel">
+    <div class="spec-head">
+      <h2>≈ 双路频谱对比</h2>
+      <div class="spec-tools">
+        <label class="chk"><input type="checkbox" id="specPeakChk" checked> 标记峰值</label>
+        <label class="chk"><input type="checkbox" id="specHoldChk"> 峰值保持</label>
+        <button type="button" id="specHoldClearBtn" title="清空当前峰值保持包络">清除保持</button>
+        <select id="specYModeSel" title="纵轴显示模式">
+          <option value="norm">纵轴：归一化 (0~1)</option>
+          <option value="db">纵轴：绝对 dBFS</option>
+        </select>
+        <select id="wfScaleSel" title="瀑布图动态范围模式（平滑或固定色阶可防脉冲闪烁）">
+          <option value="smooth">瀑布色阶：平滑自适应</option>
+          <option value="auto">瀑布色阶：窗口自适应</option>
+          <option value="fixed_100">瀑布色阶：固定 -100~0 dB</option>
+          <option value="fixed_80">瀑布色阶：固定 -80~-10 dB</option>
+        </select>
+      </div>
+    </div>
+    <div class="spec-body">
+      <div class="spec-legend">
+        <span><i></i>TX1 信息波</span>
+        <span><i class="jam"></i>TX2 干扰波</span>
+        <span id="specHoldLegend" class="hidden"><i class="hold"></i>峰值保持</span>
+        <small id="specUnitLabel">幅度（归一化）</small>
+      </div>
+      <div class="spec-plot-area">
+        <div class="spec-y-axis" id="specYAxis"><span>1.00</span><span>0.75</span><span>0.50</span><span>0.25</span><span>0.00</span></div>
+        <div class="spec-plot-wrap" id="specPlotWrap">
+          <svg class="spec-svg" id="specSvg" viewBox="0 0 900 220" preserveAspectRatio="none" role="img" aria-label="双路实时频谱图">
+            <g id="specGrid"></g>
+            <g id="specRuleLines"></g>
+            <g id="specHoldTraces"></g>
+            <g id="specTraces"></g>
+            <g id="specCrosshair" class="hidden">
+              <line class="cross-line" id="crossV" x1="0" x2="0" y1="28" y2="196" />
+              <line class="cross-line" id="crossH" x1="0" x2="900" y1="112" y2="112" />
+            </g>
+          </svg>
+          <div id="specRuleLabels"></div>
+          <div class="spec-tooltip hidden" id="specTooltip"></div>
+          <div class="spec-empty" id="specEmpty">
+            <span>等待发射频谱数据</span>
+          </div>
+        </div>
+      </div>
+      <div class="spec-x-axis"><div class="freq-ticks" id="specTicks"></div></div>
+      <div class="spec-caption">
+        <span id="specCaptionLeft">频率 / MHz · 虚线为规则中心频点 · 悬停查看读数</span>
+        <span id="specCaptionRight"></span>
+      </div>
+    </div>
+  </div>
+
+  <div class="wf-stack">
+    <div class="wf-card">
+      <div class="wf-head">
+        <strong><i class="tx-swatch"></i>TX1 信息波瀑布图</strong>
+        <span class="wf-freq" id="wfInfoCenter">中心 -- MHz</span>
+        <span class="wf-state" id="wfInfoRowsTag">等待数据</span>
+      </div>
+      <div class="wf-plot">
+        <div class="wf-time-axis"><small>历史</small><span>时间 ↓</span><small>最新</small></div>
+        <div class="wf-canvas-wrap">
+          <canvas class="wf-canvas" id="wfInfoCanvas"></canvas>
+          <div class="wf-grid"></div>
+          <div class="wf-center" id="wfInfoCenterLine"></div>
+          <div class="wf-empty" id="wfInfoEmpty">
+            <span>等待时频数据</span>
+            <small>开始发射模拟信号或实录 IQ 后显示</small>
+          </div>
+        </div>
+        <div class="wf-colorbar"><i class="wf-scale-bar"></i><div id="wfInfoColorLabels"><span>1.0</span><span>0.5</span><span>0.0</span></div></div>
+      </div>
+      <div class="wf-x-axis"><div class="freq-ticks" id="wfInfoTicks"></div></div>
+      <div class="wf-caption">
+        <span id="wfInfoAxisCap">规则参考频率 / MHz</span>
+        <span id="wfInfoScaleCap">平滑自适应 · 弱 → 强</span>
+      </div>
+    </div>
+
+    <div class="wf-card">
+      <div class="wf-head">
+        <strong><i class="tx-swatch jam"></i>TX2 干扰波瀑布图</strong>
+        <span class="wf-freq" id="wfJamCenter">中心 -- MHz</span>
+        <span class="wf-state" id="wfJamRowsTag">等待数据</span>
+      </div>
+      <div class="wf-plot">
+        <div class="wf-time-axis"><small>历史</small><span>时间 ↓</span><small>最新</small></div>
+        <div class="wf-canvas-wrap">
+          <canvas class="wf-canvas" id="wfJamCanvas"></canvas>
+          <div class="wf-grid"></div>
+          <div class="wf-center" id="wfJamCenterLine"></div>
+          <div class="wf-empty" id="wfJamEmpty">
+            <span>等待时频数据</span>
+            <small>开始发射干扰波信号后显示</small>
+          </div>
+        </div>
+        <div class="wf-colorbar"><i class="wf-scale-bar"></i><div id="wfJamColorLabels"><span>1.0</span><span>0.5</span><span>0.0</span></div></div>
+      </div>
+      <div class="wf-x-axis"><div class="freq-ticks" id="wfJamTicks"></div></div>
+      <div class="wf-caption">
+        <span id="wfJamAxisCap">规则参考频率 / MHz</span>
+        <span id="wfJamScaleCap">平滑自适应 · 弱 → 强</span>
+      </div>
+    </div>
+  </div>
+</section>
+
 <!-- 无线电规则核对带：射频参数对齐规则手册 V2.2.0 表 5-23，业务帧对齐通信协议 V2.0.0 §1.6 -->
 <section class="rulesband">
   <div class="card">
@@ -232,6 +596,19 @@ let state = null;
 function fmtFreq(hz) { return (hz / 1e6).toFixed(3) + " MHz"; }
 function fmtBw(hz) { return (hz / 1e3).toFixed(0) + " kHz"; }
 function fmtDbm(v) { return (v > 0 ? "+" : "") + v + " dBm"; }
+function fmtSize(bytes) {
+  if (!bytes) return "0 B";
+  if (bytes >= 1024 ** 3) return (bytes / 1024 ** 3).toFixed(2) + " GiB";
+  if (bytes >= 1024 ** 2) return (bytes / 1024 ** 2).toFixed(1) + " MiB";
+  if (bytes >= 1024) return (bytes / 1024).toFixed(1) + " KiB";
+  return bytes + " B";
+}
+function fmtClock(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return "00:00.0";
+  const m = Math.floor(sec / 60);
+  const s = sec - m * 60;
+  return String(m).padStart(2, "0") + ":" + s.toFixed(1).padStart(4, "0");
+}
 function fmtRoleDevice(role) {
   if (!role || !role.uri) return "虚拟 SDR（未分配）";
   return (role.model || "PlutoSDR") + " · " + role.uri;
@@ -242,7 +619,9 @@ function esc(s) {
 }
 
 function fmtLoopback(lb) {
-  if (!lb || lb.ok === undefined) return "--";
+  if (!lb) return "--";
+  if (lb.skipped) return '<span class="tag">' + esc(lb.note || "实录透传") + '</span>';
+  if (lb.ok === undefined) return "--";
   if (!lb.ok) return '<span class="tag err">失败: ' + esc(lb.error || "") + '</span>';
   return '<span class="tag ok">OK</span> 空口包 ' + lb.air_payloads + " / 帧 " + lb.frames +
          ' <span class="tag">' + esc((lb.cmd_ids || []).join(" ")) + '</span>';
@@ -424,9 +803,542 @@ function checkCompliance(s) {
     if (cur.bandwidth_hz !== ref.bandwidth_hz) bad.push(name + " 带宽");
     if (cur.power_dbm !== ref.power_dbm) bad.push(name + " 功率");
   };
-  cmp("信息波", s.info, want.info);
+  if (s.info_source !== "replay") cmp("信息波", s.info, want.info);
   cmp("干扰波", s.jammer, want.jammer);
   return bad;
+}
+
+// ==================== 双路频谱与瀑布图（参考 rm_radarmaster） ====================
+const COMP_RANGE = { startHz: 431_500_000, endHz: 435_500_000 };
+const RULE_FREQS = [
+  { label: "红方信息波", channel: "info", side: "red", frequencyHz: 433_200_000, bandwidthHz: 540_000 },
+  { label: "蓝方信息波", channel: "info", side: "blue", frequencyHz: 433_920_000, bandwidthHz: 540_000 },
+  { label: "红方一级干扰波", channel: "jam", side: "red", frequencyHz: 432_200_000, bandwidthHz: 940_000 },
+  { label: "红方二级干扰波", channel: "jam", side: "red", frequencyHz: 432_500_000, bandwidthHz: 860_000 },
+  { label: "红方三级干扰波", channel: "jam", side: "red", frequencyHz: 432_800_000, bandwidthHz: 250_000 },
+  { label: "蓝方一级干扰波", channel: "jam", side: "blue", frequencyHz: 434_920_000, bandwidthHz: 940_000 },
+  { label: "蓝方二级干扰波", channel: "jam", side: "blue", frequencyHz: 434_620_000, bandwidthHz: 860_000 },
+  { label: "蓝方三级干扰波", channel: "jam", side: "blue", frequencyHz: 434_320_000, bandwidthHz: 250_000 },
+];
+const MAX_WF_ROWS = 48;
+const wfStore = {
+  info: { seq: 0, key: "", rows: [], emaMin: null, emaMax: null },
+  jammer: { seq: 0, key: "", rows: [], emaMin: null, emaMax: null },
+};
+const maxHoldStore = {
+  info: { seq: 0, key: "", bins: null },
+  jammer: { seq: 0, key: "", bins: null },
+};
+let lastSpecContext = null;
+
+function clearMaxHold() {
+  maxHoldStore.info = { seq: 0, key: "", bins: null };
+  maxHoldStore.jammer = { seq: 0, key: "", bins: null };
+  if (state) renderWaveforms(state);
+}
+
+function updateMaxHold(wave, ch) {
+  const mh = maxHoldStore[wave];
+  if (!ch || !ch.seq || !ch.spectrum_bins || !ch.spectrum_bins.length) {
+    mh.bins = null; mh.key = ""; mh.seq = 0;
+    return;
+  }
+  const key = `${ch.freq_hz}|${ch.sample_rate_hz}|${ch.reference}|${ch.spectrum_bins.length}`;
+  if (key !== mh.key || !mh.bins) {
+    mh.key = key;
+    mh.bins = ch.spectrum_bins.slice();
+    mh.seq = ch.seq;
+    return;
+  }
+  if (ch.seq !== mh.seq) {
+    for (let i = 0; i < ch.spectrum_bins.length; i++) {
+      if (ch.spectrum_bins[i] > mh.bins[i]) mh.bins[i] = ch.spectrum_bins[i];
+    }
+    mh.seq = ch.seq;
+  }
+}
+
+function jetColor(v) {
+  const r = Math.round(255 * Math.max(0, Math.min(1, 1.5 - Math.abs(4 * v - 3))));
+  const g = Math.round(255 * Math.max(0, Math.min(1, 1.5 - Math.abs(4 * v - 2))));
+  const b = Math.round(255 * Math.max(0, Math.min(1, 1.5 - Math.abs(4 * v - 1))));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+// 初始化色标条渐变
+(() => {
+  const stops = [0, 0.125, 0.25, 0.375, 0.5, 0.625, 0.75, 0.875, 1].map(jetColor).join(", ");
+  for (const el of document.querySelectorAll(".wf-scale-bar")) {
+    el.style.background = `linear-gradient(to top, ${stops})`;
+  }
+})();
+
+function freqPos(freqHz, range) {
+  return (freqHz - range.startHz) / (range.endHz - range.startHz);
+}
+
+function freqTicks(range, intervals = 8) {
+  return Array.from({ length: intervals + 1 }, (_, i) => range.startHz + (range.endHz - range.startHz) * i / intervals);
+}
+
+function specRange(ch) {
+  if (!ch || !ch.spectrum_bins || ch.spectrum_bins.length < 2) return null;
+  if (!Number.isFinite(ch.spectrum_start_hz) || !Number.isFinite(ch.spectrum_step_hz) || ch.spectrum_step_hz <= 0) return null;
+  return {
+    startHz: ch.spectrum_start_hz,
+    endHz: ch.spectrum_start_hz + ch.spectrum_bins.length * ch.spectrum_step_hz,
+  };
+}
+
+function renderFreqTicks(container, range, intervals = 8, centerHz = null, precision = 1, isJam = false) {
+  const ticks = freqTicks(range, intervals);
+  container.innerHTML = ticks.map((f) => {
+    const pct = freqPos(f, range) * 100;
+    const isCenter = centerHz != null && Math.abs(f - centerHz) < 5;
+    const cls = isCenter ? (isJam ? "is-center jam" : "is-center") : "";
+    return `<span class="${cls}" style="left:${pct.toFixed(2)}%">${(f / 1e6).toFixed(precision)}</span>`;
+  }).join("");
+}
+
+function syncWaterfallStore(wave, ch) {
+  const st = wfStore[wave];
+  if (!ch || !ch.seq || !ch.spectrum_bins || !ch.spectrum_bins.length) {
+    if (st.rows.length) { st.rows = []; st.seq = 0; st.key = ""; st.emaMin = null; st.emaMax = null; }
+    return;
+  }
+  const key = `${ch.freq_hz}|${ch.sample_rate_hz}|${ch.reference}`;
+  if (Array.isArray(ch.waterfall_rows)) {
+    st.rows = ch.waterfall_rows.slice(-MAX_WF_ROWS);
+    st.seq = ch.seq;
+    st.key = key;
+    st.emaMin = null;
+    st.emaMax = null;
+    return;
+  }
+  if (key !== st.key) {
+    st.rows = [];
+    st.key = key;
+    st.emaMin = null;
+    st.emaMax = null;
+  }
+  if (ch.seq !== st.seq) {
+    st.rows.push(ch.spectrum_bins);
+    if (st.rows.length > MAX_WF_ROWS) st.rows.shift();
+    st.seq = ch.seq;
+  }
+}
+
+function drawWaterfall(wave, ch, opts) {
+  const st = wfStore[wave];
+  const rows = st.rows;
+  const hasRows = rows.length > 0 && rows[0].length > 0;
+  const range = specRange(ch);
+  const centerHz = range ? (range.startHz + range.endHz) / 2 : null;
+  const isJam = wave === "jammer";
+  const scaleMode = $("wfScaleSel").value;
+
+  $(opts.centerId).textContent = ch && ch.freq_hz ? `中心 ${(ch.freq_hz / 1e6).toFixed(3)} MHz` : "中心 -- MHz";
+  const tag = $(opts.tagId);
+  tag.textContent = hasRows ? `${rows.length} 行数据` : "等待数据";
+  tag.className = "wf-state" + (hasRows ? " has-data" : "");
+  $(opts.emptyId).classList.toggle("hidden", hasRows);
+  $(opts.centerLineId).classList.toggle("hidden", !range);
+
+  renderFreqTicks(
+    $(opts.ticksId),
+    range || COMP_RANGE,
+    4,
+    centerHz,
+    range ? 2 : 1,
+    isJam,
+  );
+  $(opts.capId).textContent = range ? "频率 / MHz · 中线为发射中心" : "规则参考频率 / MHz";
+
+  // 更新色标与模式说明
+  const labelsEl = $(opts.colorLabelsId);
+  const scaleCapEl = $(opts.scaleCapId);
+  if (scaleMode === "fixed_100") {
+    labelsEl.innerHTML = "<span>0</span><span>-50</span><span>-100</span>";
+    scaleCapEl.textContent = "固定色阶 (-100~0 dBFS) · 弱 → 强";
+  } else if (scaleMode === "fixed_80") {
+    labelsEl.innerHTML = "<span>-10</span><span>-45</span><span>-80</span>";
+    scaleCapEl.textContent = "固定色阶 (-80~-10 dBFS) · 弱 → 强";
+  } else {
+    labelsEl.innerHTML = "<span>1.0</span><span>0.5</span><span>0.0</span>";
+    scaleCapEl.textContent = scaleMode === "smooth" ? "平滑自适应 · 弱 → 强" : "窗口自适应 · 弱 → 强";
+  }
+
+  const canvas = $(opts.canvasId);
+  if (!hasRows) {
+    const ctx = canvas.getContext("2d");
+    if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+    return;
+  }
+  const cols = rows[0].length;
+  const height = rows.length;
+  if (canvas.width !== cols || canvas.height !== height) {
+    canvas.width = cols;
+    canvas.height = height;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  let anchor = -100, ampRange = 100;
+  if (scaleMode === "fixed_100") {
+    anchor = -100; ampRange = 100;
+  } else if (scaleMode === "fixed_80") {
+    anchor = -80; ampRange = 70;
+  } else {
+    let min = Infinity, max = -Infinity;
+    for (let y = 0; y < height; y++) {
+      const row = rows[y];
+      for (let x = 0; x < row.length; x++) {
+        const v = row[x];
+        if (v < min) min = v;
+        if (v > max) max = v;
+      }
+    }
+    if (scaleMode === "smooth") {
+      // EMA 平滑上下界，避免偶发强脉冲导致整幅瀑布图亮度闪烁
+      if (st.emaMin === null || st.emaMax === null) {
+        st.emaMin = min; st.emaMax = max;
+      } else {
+        st.emaMin = st.emaMin * 0.85 + min * 0.15;
+        st.emaMax = st.emaMax * 0.85 + max * 0.15;
+      }
+      min = st.emaMin;
+      max = st.emaMax;
+    }
+    const spread = max - min;
+    ampRange = Math.max(8, spread);
+    anchor = spread < 8 ? max - ampRange / 2 : min;
+  }
+
+  const img = ctx.createImageData(cols, height);
+  const data = img.data;
+  for (let y = 0; y < height; y++) {
+    const row = rows[y];
+    for (let x = 0; x < cols; x++) {
+      const norm = Math.max(0, Math.min(1, (row[x] - anchor) / ampRange));
+      const idx = (y * cols + x) * 4;
+      data[idx] = Math.round(255 * Math.max(0, Math.min(1, 1.5 - Math.abs(4 * norm - 3))));
+      data[idx + 1] = Math.round(255 * Math.max(0, Math.min(1, 1.5 - Math.abs(4 * norm - 2))));
+      data[idx + 2] = Math.round(255 * Math.max(0, Math.min(1, 1.5 - Math.abs(4 * norm - 1))));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+let lastSpecRangeKey = "";
+const lastWfRangeKey = { info: "", jammer: "" };
+
+function renderWaveforms(s) {
+  const sp = s.spectrum || {};
+  const chInfo = sp.info || null;
+  const chJam = sp.jammer || null;
+  syncWaterfallStore("info", chInfo);
+  syncWaterfallStore("jammer", chJam);
+  updateMaxHold("info", chInfo);
+  updateMaxHold("jammer", chJam);
+
+  // 顶部双通道摘要卡
+  const updateSummary = (prefix, waveState, ch, srcLabel) => {
+    const running = waveState.running;
+    const hasData = Boolean(ch && ch.seq > 0);
+    $(`${prefix}Dot`).className = "dot" + (running ? " on" : "");
+    $(`${prefix}State`).className = "tx-state" + (running ? " on" : "");
+    $(`${prefix}StateText`).textContent = running
+      ? (srcLabel === "实录" ? "实录回放中" : "发射中")
+      : (hasData ? "已停止（保留历史）" : "未发射");
+    const freqHz = (ch && ch.freq_hz) || waveState.freq_hz;
+    $(`${prefix}Freq`).textContent = freqHz ? fmtFreq(freqHz) : "-- MHz";
+    $(`${prefix}Power`).textContent = (ch && ch.signal_db != null) ? `${ch.signal_db.toFixed(1)} dBFS` : "--";
+    const sr = (ch && ch.sample_rate_hz) || waveState.sample_rate_hz || 1_000_000;
+    $(`${prefix}Rate`).textContent = `${srcLabel} · ${(sr / 1e6).toFixed(2)} MS/s`;
+    $(`${prefix}Updated`).textContent = (ch && ch.updated_at) ? ch.updated_at : "等待数据";
+  };
+  updateSummary("wfInfo", s.info, chInfo, s.info_source === "replay" ? "实录" : "模拟");
+  updateSummary("wfJam", s.jammer, chJam, "模拟");
+
+  // 双路频谱对比 SVG
+  const ranges = [specRange(chInfo), specRange(chJam)].filter(Boolean);
+  const range = {
+    startHz: Math.floor(Math.min(COMP_RANGE.startHz, ...ranges.map(r => r.startHz)) / 500_000) * 500_000,
+    endHz: Math.ceil(Math.max(COMP_RANGE.endHz, ...ranges.map(r => r.endHz)) / 500_000) * 500_000,
+  };
+  const xPos = (f) => freqPos(f, range) * 900;
+
+  // 频率轴变化时才重绘静态网格与规则频点标签，避免 5Hz 刷新闪烁 tooltip
+  const rangeKey = `${range.startHz}|${range.endHz}`;
+  if (rangeKey !== lastSpecRangeKey) {
+    lastSpecRangeKey = rangeKey;
+    const majorTicks = freqTicks(range, 8);
+    const minorTicks = freqTicks(range, 16);
+    const hLines = [28, 70, 112, 154, 196].map(y => `<line class="grid-line" x1="0" x2="900" y1="${y}" y2="${y}" />`).join("");
+    const vLines = minorTicks.map(f => {
+      const isMaj = majorTicks.some(m => Math.abs(m - f) < 1);
+      const x = xPos(f).toFixed(2);
+      return `<line class="${isMaj ? "grid-line" : "grid-minor"}" x1="${x}" x2="${x}" y1="28" y2="196" />`;
+    }).join("");
+    $("specGrid").innerHTML = hLines + vLines;
+
+    const visibleRules = RULE_FREQS.filter(r => r.frequencyHz >= range.startHz && r.frequencyHz <= range.endHz);
+    $("specRuleLines").innerHTML = visibleRules.map(r => {
+      const x = xPos(r.frequencyHz).toFixed(2);
+      return `<line class="rule-line ${r.channel}" x1="${x}" x2="${x}" y1="28" y2="196" />`;
+    }).join("");
+    $("specRuleLabels").innerHTML = visibleRules.map(r => {
+      const left = (freqPos(r.frequencyHz, range) * 100).toFixed(2);
+      const title = `${r.label} · ${(r.frequencyHz / 1e6).toFixed(2)} MHz · 带宽 ${(r.bandwidthHz / 1e6).toFixed(2)} MHz`;
+      return `<span class="spec-rule-label ${r.channel}" style="left:${left}%" title="${esc(title)}">${(r.frequencyHz / 1e6).toFixed(2)}</span>`;
+    }).join("");
+    renderFreqTicks($("specTicks"), range, 8, null, 1, false);
+  }
+
+  // 曲线与峰值标记 + Max Hold + 纵轴模式
+  const activeChannels = [
+    { wave: "info", ch: chInfo, cls: "info", name: "TX1" },
+    { wave: "jammer", ch: chJam, cls: "jam", name: "TX2" },
+  ].filter(item => Boolean(specRange(item.ch)));
+
+  const showHold = $("specHoldChk").checked;
+  const yMode = $("specYModeSel").value;
+  $("specHoldLegend").classList.toggle("hidden", !showHold);
+  $("specUnitLabel").textContent = yMode === "db" ? "幅度（dBFS）" : "幅度（归一化）";
+
+  const allVals = activeChannels.flatMap(item => {
+    const holdBins = showHold ? maxHoldStore[item.wave].bins : null;
+    return holdBins ? item.ch.spectrum_bins.concat(holdBins) : item.ch.spectrum_bins;
+  });
+  let baseV = -100, spanV = 100;
+  if (yMode === "db") {
+    const rawMin = allVals.length ? Math.min(...allVals) : -100;
+    const rawMax = allVals.length ? Math.max(...allVals) : 0;
+    const topDb = Math.min(0, Math.ceil(rawMax / 10) * 10 + 10);
+    const botDb = Math.max(-120, Math.floor(rawMin / 10) * 10 - 10);
+    spanV = Math.max(20, topDb - botDb);
+    baseV = topDb - spanV;
+    const yTicks = [0, 0.25, 0.5, 0.75, 1].map(f => `${Math.round(topDb - spanV * f)}`);
+    $("specYAxis").innerHTML = yTicks.map(t => `<span>${t}</span>`).join("");
+  } else {
+    const minV = allVals.length ? Math.min(...allVals) : -100;
+    const maxV = allVals.length ? Math.max(...allVals) : 0;
+    spanV = Math.max(8, maxV - minV);
+    baseV = (maxV - minV) < 8 ? maxV - spanV / 2 : minV;
+    $("specYAxis").innerHTML = "<span>1.00</span><span>0.75</span><span>0.50</span><span>0.25</span><span>0.00</span>";
+  }
+  const yPos = (v) => 196 - Math.max(0, Math.min(1, (v - baseV) / spanV)) * 168;
+
+  const showPeaks = $("specPeakChk").checked;
+  const peakTexts = [];
+  let tracesSvg = "";
+  let holdSvg = "";
+  for (const item of activeChannels) {
+    const ch = item.ch;
+    const holdBins = showHold ? maxHoldStore[item.wave].bins : null;
+    if (holdBins && holdBins.length === ch.spectrum_bins.length) {
+      const hPts = holdBins.map((v, i) => {
+        const f = ch.spectrum_start_hz + i * ch.spectrum_step_hz;
+        return `${xPos(f).toFixed(1)},${yPos(v).toFixed(1)}`;
+      }).join(" ");
+      holdSvg += `<polyline class="trace-hold-${item.cls}" points="${hPts}" />`;
+    }
+    const pts = ch.spectrum_bins.map((v, i) => {
+      const f = ch.spectrum_start_hz + i * ch.spectrum_step_hz;
+      return `${xPos(f).toFixed(1)},${yPos(v).toFixed(1)}`;
+    }).join(" ");
+    tracesSvg += `<polyline class="trace-${item.cls}" points="${pts}" />`;
+    if (showPeaks && ch.peak_freq_hz != null && ch.peak_db != null) {
+      const px = xPos(ch.peak_freq_hz).toFixed(1);
+      const py = yPos(ch.peak_db).toFixed(1);
+      tracesSvg += `<line class="peak-line-${item.cls}" x1="${px}" x2="${px}" y1="28" y2="196" />`;
+      tracesSvg += `<circle class="peak-dot-${item.cls}" cx="${px}" cy="${py}" r="4" />`;
+      peakTexts.push(`${item.name} 峰值 ${(ch.peak_freq_hz / 1e6).toFixed(3)} MHz (${ch.peak_db.toFixed(1)} dB)`);
+    }
+  }
+  $("specHoldTraces").innerHTML = holdSvg;
+  $("specTraces").innerHTML = tracesSvg;
+  $("specEmpty").classList.toggle("hidden", activeChannels.length > 0);
+  $("specCaptionRight").textContent = peakTexts.join(" · ");
+  lastSpecContext = { range, baseV, spanV, yMode, showHold, activeChannels };
+
+  // 双路瀑布图
+  drawWaterfall("info", chInfo, {
+    centerId: "wfInfoCenter", tagId: "wfInfoRowsTag", emptyId: "wfInfoEmpty",
+    centerLineId: "wfInfoCenterLine", ticksId: "wfInfoTicks", capId: "wfInfoAxisCap",
+    canvasId: "wfInfoCanvas", colorLabelsId: "wfInfoColorLabels", scaleCapId: "wfInfoScaleCap",
+  });
+  drawWaterfall("jammer", chJam, {
+    centerId: "wfJamCenter", tagId: "wfJamRowsTag", emptyId: "wfJamEmpty",
+    centerLineId: "wfJamCenterLine", ticksId: "wfJamTicks", capId: "wfJamAxisCap",
+    canvasId: "wfJamCanvas", colorLabelsId: "wfJamColorLabels", scaleCapId: "wfJamScaleCap",
+  });
+}
+
+// 频谱图悬停十字准星与精确频率/幅度读数
+function sampleBinAt(ch, freqHz) {
+  if (!ch || !ch.spectrum_bins || !ch.spectrum_bins.length) return null;
+  const idx = Math.round((freqHz - ch.spectrum_start_hz) / ch.spectrum_step_hz);
+  if (idx < 0 || idx >= ch.spectrum_bins.length) return null;
+  return { idx, db: ch.spectrum_bins[idx] };
+}
+
+$("specPlotWrap").addEventListener("mousemove", (ev) => {
+  if (!lastSpecContext) return;
+  const rect = $("specPlotWrap").getBoundingClientRect();
+  const relX = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+  const relY = Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height));
+  const svgX = relX * 900;
+  const svgY = Math.max(28, Math.min(196, relY * 220));
+
+  $("crossV").setAttribute("x1", svgX.toFixed(1));
+  $("crossV").setAttribute("x2", svgX.toFixed(1));
+  $("crossH").setAttribute("y1", svgY.toFixed(1));
+  $("crossH").setAttribute("y2", svgY.toFixed(1));
+  $("specCrosshair").classList.remove("hidden");
+
+  const { range, baseV, spanV, yMode, showHold, activeChannels } = lastSpecContext;
+  const freqHz = range.startHz + relX * (range.endHz - range.startHz);
+  const normY = (196 - svgY) / 168;
+  const cursorDb = baseV + normY * spanV;
+
+  const lines = [`<div class="tt-freq">${(freqHz / 1e6).toFixed(4)} MHz</div>`];
+  for (const item of activeChannels) {
+    const hit = sampleBinAt(item.ch, freqHz);
+    if (!hit) continue;
+    const holdBins = showHold ? maxHoldStore[item.wave].bins : null;
+    const holdStr = holdBins && holdBins[hit.idx] != null ? ` / 保持 ${holdBins[hit.idx].toFixed(1)}` : "";
+    lines.push(`<div class="tt-${item.cls}">${item.name}: ${hit.db.toFixed(1)} dB${holdStr}</div>`);
+  }
+  if (lines.length === 1) {
+    lines.push(`<div style="color:#8fa6b9">${yMode === "db" ? `${cursorDb.toFixed(1)} dBFS` : `归一化 ${normY.toFixed(2)}`}</div>`);
+  }
+
+  const tt = $("specTooltip");
+  tt.innerHTML = lines.join("");
+  tt.classList.remove("hidden");
+  const placeLeft = (ev.clientX - rect.left) > rect.width * 0.65;
+  tt.style.left = placeLeft ? `${Math.max(6, (ev.clientX - rect.left) - tt.offsetWidth - 12)}px` : `${(ev.clientX - rect.left) + 12}px`;
+  tt.style.top = `${Math.max(6, Math.min(rect.height - tt.offsetHeight - 6, (ev.clientY - rect.top) - 10))}px`;
+});
+
+$("specPlotWrap").addEventListener("mouseleave", () => {
+  $("specCrosshair").classList.add("hidden");
+  $("specTooltip").classList.add("hidden");
+});
+
+// ---- 实录面板渲染与上传 ----
+let pendingIqFile = null;
+let pendingJsonFile = null;
+let replayUploading = false;
+let activeUploadXhr = null;
+let replaySeeking = false;
+let lastSegRenderKey = "";
+
+function renderReplaySegments(rp) {
+  const box = $("replaySegBox");
+  const segs = Array.isArray(rp.segments) ? rp.segments : [];
+  if (!rp.loaded || segs.length <= 1) {
+    box.classList.add("hidden");
+    lastSegRenderKey = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  const key = `${rp.filename}|${rp.current_segment}|${rp.locked_segment}|${segs.length}`;
+  if (key === lastSegRenderKey) return;
+  lastSegRenderKey = key;
+  box.innerHTML = segs.map((seg) => {
+    const idx = seg.index;
+    const isCur = rp.current_segment === idx + 1;
+    const isLocked = rp.locked_segment === idx;
+    const waveTxt = seg.wave === "info" ? "信息波" : seg.wave === "jam" ? `干扰${seg.level || ""}级` : "未知波";
+    const sideTxt = seg.side === "red" ? "红" : seg.side === "blue" ? "蓝" : "";
+    const freqTxt = seg.freq_hz ? `${(seg.freq_hz / 1e6).toFixed(2)} MHz` : "未标频点";
+    const spanTxt = `${seg.start_s.toFixed(1)}s (${seg.duration_s.toFixed(1)}s)`;
+    return `<div class="seg-item${isCur ? " active" : ""}${isLocked ? " locked" : ""}">
+      <div class="seg-info">
+        <b>#${idx + 1}</b>
+        <span>${esc(sideTxt + waveTxt)}</span>
+        <code>${esc(freqTxt)}</code>
+        <span style="color:var(--muted)">${esc(spanTxt)}</span>
+        ${isLocked ? '<span class="tag ok">单段循环</span>' : ""}
+      </div>
+      <div class="seg-btns">
+        <button type="button" data-seg-jump="${idx}">跳转</button>
+        <button type="button" data-seg-lock="${idx}" data-locked="${isLocked ? "1" : "0"}">${isLocked ? "解除" : "单段循环"}</button>
+      </div>
+    </div>`;
+  }).join("");
+  for (const btn of box.querySelectorAll("[data-seg-jump]")) {
+    btn.onclick = () => api("/api/info/replay/segment", "POST", {
+      segment_index: Number(btn.dataset.segJump),
+      lock: false,
+    });
+  }
+  for (const btn of box.querySelectorAll("[data-seg-lock]")) {
+    btn.onclick = () => {
+      const idx = Number(btn.dataset.segLock);
+      const locked = btn.dataset.locked === "1";
+      if (locked) {
+        api("/api/info/replay/config", "POST", { clear_segment_lock: true });
+      } else {
+        api("/api/info/replay/segment", "POST", { segment_index: idx, lock: true });
+      }
+    };
+  }
+}
+
+function renderReplayPanel(s) {
+  const isReplay = s.info_source === "replay";
+  $("srcSimBtn").classList.toggle("active", !isReplay);
+  $("srcReplayBtn").classList.toggle("active", isReplay);
+  $("srcSimBtn").disabled = s.info.running || replayUploading;
+  $("srcReplayBtn").disabled = s.info.running || replayUploading;
+
+  $("infoCmdCard").classList.toggle("hidden", isReplay);
+  $("infoReplayCard").classList.toggle("hidden", !isReplay);
+  $("autoVaryChk").disabled = isReplay;
+  $("infoStartBtn").textContent = isReplay ? "开始播放实录" : "开始发射";
+
+  const rp = s.info_replay || {};
+  const loaded = Boolean(rp.loaded);
+  $("infoStartBtn").disabled = replayUploading || (isReplay && !loaded);
+  const tag = $("replayStateTag");
+  tag.textContent = !loaded ? "未加载" : (s.info.running ? "回放中" : (rp.eof ? "已播完" : "已就绪"));
+  tag.className = "tag" + (loaded ? (s.info.running ? " ok" : " warn") : "");
+
+  $("replayFileInput").disabled = s.info.running || replayUploading;
+  $("replayUploadBtn").disabled = !pendingIqFile || s.info.running || replayUploading;
+  $("replayCompBtn").disabled = !loaded || s.info.running || replayUploading;
+  $("replayUnloadBtn").disabled = !loaded || s.info.running || replayUploading;
+
+  $("replayName").textContent = loaded ? `${rp.filename}（${fmtSize(rp.size_bytes)}）` : "未加载";
+  $("replayCompanion").textContent = loaded
+    ? (rp.companion_name
+      ? `${rp.companion_name} · ${rp.segment_count} 段${rp.detected_side ? ` · ${rp.detected_side === "red" ? "红方" : "蓝方"}` : ""}`
+      : "无配套 JSON（按手动/规则频点）")
+    : "--";
+  $("replayDuration").textContent = loaded
+    ? `${rp.duration_s.toFixed(2)} s · ${(rp.sample_rate_hz / 1e6).toFixed(3)} MS/s`
+    : "--";
+  $("replayAmp").textContent = loaded
+    ? `峰值 ${rp.raw_peak.toFixed(2)} / 增益 ×${rp.norm_gain.toFixed(3)}`
+    : "--";
+
+  const seekEl = $("replaySeekRange");
+  seekEl.disabled = !loaded || rp.duration_s <= 0;
+  if (!replaySeeking) {
+    seekEl.value = loaded ? String(Math.round((rp.progress || 0) * 1000)) : "0";
+    $("replayPosText").textContent = fmtClock(rp.position_s || 0);
+  }
+  $("replayTotalText").textContent = fmtClock(rp.duration_s || 0);
+
+  if (document.activeElement !== $("replayLoopChk")) $("replayLoopChk").checked = rp.loop !== false;
+  if (document.activeElement !== $("replayNormChk")) $("replayNormChk").checked = rp.auto_normalize !== false;
+  if (document.activeElement !== $("replayDcChk")) $("replayDcChk").checked = rp.dc_remove !== false;
+  if (document.activeElement !== $("replayUseRfChk")) $("replayUseRfChk").checked = rp.use_recording_rf !== false;
+  renderReplaySegments(rp);
 }
 
 // ---- 运行日志：仅在内容变化时重绘，并保持阅读位置 ----
@@ -452,7 +1364,6 @@ function render(s) {
   const first = !state;
   state = s;
 
-  $("seasonBadge").textContent = "RMUC " + s.season + " 赛季";
   $("modeBadge").textContent = s.mode === "pluto" ? "真机 Pluto" : "仿真 sim";
   $("modeBadge").className = "badge" + (s.mode === "pluto" ? " red" : "");
   $("infoDev").textContent = fmtRoleDevice((s.device_roles || {}).info);
@@ -501,15 +1412,19 @@ function render(s) {
   // 否则停发后会出现"生效波源含广播源"与卡片已停止的矛盾
   const teamName = s.team === "red" ? "红方" : "蓝方";
   const onAir = [];
-  if (s.info.running) onAir.push(`${teamName}·广播源`);
+  if (s.info.running) onAir.push(s.info_source === "replay" ? "信息波·实录" : `${teamName}·广播源`);
   if (s.jammer.running) onAir.push(`${teamName}·${{ 1: "一级", 2: "二级", 3: "三级" }[s.jammer.level]}干扰源`);
   $("srcBadge").textContent = `生效波源 ${onAir.length ? onAir.join(" + ") : "无（未发射）"}`;
   $("srcBadge").className = "badge " + (s.team === "red" ? "red" : "blue");
   const bad = checkCompliance(s);
-  $("ruleBadge").textContent = bad.length ? "规则核对 偏差: " + bad.join("、") : "规则核对 通过（表 5-23）";
+  $("ruleBadge").textContent = bad.length
+    ? "规则核对 偏差: " + bad.join("、")
+    : (s.info_source === "replay" ? "规则核对 实录模式" : "规则核对 通过（表 5-23）");
   $("ruleBadge").className = "badge " + (bad.length ? "warn" : "ok");
 
   if (s.rules) highlightRules(s);
+  renderReplayPanel(s);
+  renderWaveforms(s);
   renderCommands(s.commands);
   renderLogs(s.logs);
 }
@@ -541,6 +1456,263 @@ $("infoStartBtn").onclick = () => api("/api/info/start", "POST");
 $("infoStopBtn").onclick = () => api("/api/info/stop", "POST");
 $("jamStartBtn").onclick = () => api("/api/jammer/start", "POST");
 $("jamStopBtn").onclick = () => api("/api/jammer/stop", "POST");
+
+// ---- 信息波实录上传与控制绑定（支持直接拖拽 .fc32 + .json） ----
+$("srcSimBtn").onclick = () => api("/api/info/source", "POST", { source: "sim" });
+$("srcReplayBtn").onclick = () => api("/api/info/source", "POST", { source: "replay" });
+$("specPeakChk").onchange = () => { if (state) renderWaveforms(state); };
+$("specHoldChk").onchange = () => { if (state) renderWaveforms(state); };
+$("specHoldClearBtn").onclick = clearMaxHold;
+$("specYModeSel").onchange = () => { if (state) renderWaveforms(state); };
+$("wfScaleSel").onchange = () => { if (state) renderWaveforms(state); };
+
+async function precheckCompanionBeforeUpload(jsonFile, iqFile) {
+  if (!jsonFile) return null;
+  if (jsonFile.size > 2 * 1024 * 1024) throw new Error("配套 JSON 文件不能超过 2 MiB");
+  let meta;
+  try { meta = JSON.parse(await jsonFile.text()); } catch (_) { throw new Error("配套 JSON 格式非法"); }
+  if (!meta || typeof meta !== "object" || Array.isArray(meta)) throw new Error("配套参数必须是 JSON 对象");
+  if (meta.recordingKind === "full-match") {
+    if (meta.status === "recording") throw new Error("该整场录制仍处于录制中，请先停止录制再导入");
+    if (iqFile && typeof meta.sizeBytes === "number" && meta.sizeBytes !== iqFile.size) {
+      throw new Error(`配套 JSON 记录大小（${fmtSize(meta.sizeBytes)}）与 IQ 文件（${fmtSize(iqFile.size)}）不匹配`);
+    }
+  } else if (meta.actualConfig && iqFile && typeof meta.sizeBytes === "number" && meta.sizeBytes !== iqFile.size) {
+    throw new Error(`配套 JSON 记录大小（${fmtSize(meta.sizeBytes)}）与 IQ 文件（${fmtSize(iqFile.size)}）不匹配`);
+  } else if (iqFile && typeof meta.record_bytes === "number" && meta.record_bytes !== iqFile.size) {
+    throw new Error("配套 JSON 记录的文件大小与 IQ 文件不匹配");
+  }
+  return meta;
+}
+
+function uploadIqBinary(file) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    activeUploadXhr = xhr;
+    const params = new URLSearchParams({ filename: file.name, switch_to_replay: "true" });
+    xhr.open("POST", `/api/info/replay/upload?${params.toString()}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => {
+      if (!e.lengthComputable) return;
+      const pct = Math.min(100, Math.round(e.loaded / e.total * 100));
+      $("replayProgBar").value = pct;
+      $("replayProgText").textContent = `${pct}% (${fmtSize(e.loaded)} / ${fmtSize(e.total)})`;
+    };
+    xhr.onload = () => {
+      activeUploadXhr = null;
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch (_) {}
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else reject(new Error(data.detail || `上传失败 (${xhr.status})`));
+    };
+    xhr.onerror = () => { activeUploadXhr = null; reject(new Error("网络错误，上传中断")); };
+    xhr.onabort = () => { activeUploadXhr = null; reject(new Error("已取消上传")); };
+    xhr.send(file);
+  });
+}
+
+async function applyCompanionMeta(filename, meta, recordingId) {
+  const res = await api("/api/info/replay/companion", "POST", {
+    filename, metadata: meta, recording_id: recordingId,
+  });
+  return res.ok;
+}
+
+async function applyCompanionFile(jsonFile) {
+  const recordingId = state?.info_replay?.recording_id;
+  const meta = await precheckCompanionBeforeUpload(jsonFile, null);
+  return applyCompanionMeta(jsonFile.name, meta, recordingId);
+}
+
+async function startReplayUpload() {
+  if (!pendingIqFile || replayUploading) return;
+  if (state && state.info && state.info.running) {
+    alert("信息波正在发射中，请先停止后再上传新实录");
+    return;
+  }
+  const iqFile = pendingIqFile;
+  const jsonFile = pendingJsonFile;
+  replayUploading = true;
+  $("replayUploadProg").classList.remove("hidden");
+  $("replayProgBar").value = 0;
+  $("replayProgText").textContent = "准备上传…";
+  if (state) renderReplayPanel(state);
+  try {
+    // 先校验可在浏览器确认的参数，避免传完大文件才发现格式或大小不匹配。
+    const precheckedMeta = await precheckCompanionBeforeUpload(jsonFile, iqFile);
+    const upload = await uploadIqBinary(iqFile);
+    let companionApplied = false;
+    if (jsonFile && precheckedMeta) {
+      $("replayProgText").textContent = "应用配套 JSON…";
+      companionApplied = await applyCompanionMeta(
+        jsonFile.name, precheckedMeta, upload.replay.recording_id,
+      ).catch(() => false);
+    }
+    if (jsonFile && !companionApplied) {
+      $("replayFileHint").textContent = `已加载 IQ：${iqFile.name}。配套 JSON 未应用，可用「补充配套 JSON」重试。`;
+    } else {
+      $("replayFileHint").textContent = `已加载：${iqFile.name}` + (jsonFile ? ` + ${jsonFile.name}` : "");
+    }
+    pendingIqFile = null;
+    pendingJsonFile = null;
+    $("replayFileInput").value = "";
+    wfStore.info = { seq: 0, key: "", rows: [], emaMin: null, emaMax: null };
+    maxHoldStore.info = { seq: 0, key: "", bins: null };
+    const stateRes = await fetch(`/api/state?include_waterfall=true&ui_session=${uiSession}`).catch(() => null);
+    if (stateRes?.ok) render(await stateRes.json());
+  } catch (err) {
+    if (err && err.message === "已取消上传") {
+      $("replayFileHint").textContent = "上传已取消。";
+    } else {
+      alert("实录加载失败：" + (err && err.message ? err.message : err));
+    }
+  } finally {
+    replayUploading = false;
+    activeUploadXhr = null;
+    $("replayUploadProg").classList.add("hidden");
+    if (state) renderReplayPanel(state);
+  }
+}
+
+async function handleReplayFiles(fileList, autoUpload) {
+  if (replayUploading) return;
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  const iq = files.find(f => /\.(fc32|c64|iq|bin)$/i.test(f.name)) || null;
+  const js = files.find(f => /\.json$/i.test(f.name)) || null;
+  const hint = $("replayFileHint");
+
+  if (!iq && !js) {
+    hint.textContent = "未识别到支持的文件（请拖入 .fc32 / .c64 / .iq 与配套 .json）。";
+    return;
+  }
+  // 单独拖入 JSON 且当前已加载实录：直接为已加载实录应用配套参数
+  if (!iq && js) {
+    if (state && state.info_replay && state.info_replay.loaded && !pendingIqFile) {
+      if (state.info.running) {
+        alert("信息波正在发射中，请先停止后再导入配套 JSON");
+        return;
+      }
+      try {
+        if (!(await applyCompanionFile(js))) return;
+        hint.textContent = `已应用配套参数：${js.name}`;
+        const stateRes = await fetch(`/api/state?ui_session=${uiSession}`);
+        if (stateRes.ok) render(await stateRes.json());
+      } catch (err) {
+        alert("配套 JSON 导入失败：" + (err && err.message ? err.message : err));
+      }
+      return;
+    }
+    pendingJsonFile = js;
+    hint.textContent = pendingIqFile
+      ? `已选：${pendingIqFile.name}（${fmtSize(pendingIqFile.size)}）+ 配套 ${js.name}`
+      : `已暂存配套 JSON：${js.name}，请继续拖入对应 .fc32 / .c64 文件。`;
+    if (state) renderReplayPanel(state);
+    return;
+  }
+
+  pendingIqFile = iq;
+  if (js) pendingJsonFile = js;
+  hint.textContent = `已选：${pendingIqFile.name}（${fmtSize(pendingIqFile.size)}）`
+    + (pendingJsonFile ? ` + 配套 ${pendingJsonFile.name}` : "（未附带配套 JSON）");
+  if (state) renderReplayPanel(state);
+  if (autoUpload) await startReplayUpload();
+}
+
+$("replayFileInput").onchange = (ev) => {
+  void handleReplayFiles(ev.target.files, false);
+};
+$("replayUploadBtn").onclick = () => { void startReplayUpload(); };
+$("replayCancelBtn").onclick = () => { if (activeUploadXhr) activeUploadXhr.abort(); };
+
+// 拖拽上传：支持同时或分批拖入 .fc32 / .c64 / .iq 与 .json，并防止拖偏时浏览器直接打开文件
+const dropZone = $("replayDropZone");
+let dragDepth = 0;
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => e.preventDefault());
+dropZone.addEventListener("dragenter", (e) => {
+  e.preventDefault();
+  dragDepth += 1;
+  dropZone.classList.add("drag-over");
+});
+dropZone.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+  dropZone.classList.add("drag-over");
+});
+dropZone.addEventListener("dragleave", (e) => {
+  e.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dropZone.classList.remove("drag-over");
+});
+dropZone.addEventListener("drop", (e) => {
+  e.preventDefault();
+  dragDepth = 0;
+  dropZone.classList.remove("drag-over");
+  if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+    void handleReplayFiles(e.dataTransfer.files, true);
+  }
+});
+
+$("replayCompBtn").onclick = () => $("replayCompInput").click();
+$("replayCompInput").onchange = async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  ev.target.value = "";
+  if (!file) return;
+  try {
+    if (!(await applyCompanionFile(file))) return;
+    $("replayFileHint").textContent = `已应用配套参数：${file.name}`;
+    const stateRes = await fetch(`/api/state?ui_session=${uiSession}`);
+    if (stateRes.ok) render(await stateRes.json());
+  } catch (err) {
+    alert("配套 JSON 导入失败：" + (err && err.message ? err.message : err));
+  }
+};
+
+$("replayUnloadBtn").onclick = async () => {
+  const res = await api("/api/info/replay", "DELETE");
+  if (res.ok) {
+    wfStore.info = { seq: 0, key: "", rows: [], emaMin: null, emaMax: null };
+    maxHoldStore.info = { seq: 0, key: "", bins: null };
+    const stateRes = await fetch(`/api/state?ui_session=${uiSession}`);
+    if (stateRes.ok) render(await stateRes.json());
+  }
+};
+
+$("replayLoopChk").onchange = () => api("/api/info/replay/config", "POST", { loop: $("replayLoopChk").checked });
+$("replayNormChk").onchange = () => api("/api/info/replay/config", "POST", { auto_normalize: $("replayNormChk").checked });
+$("replayDcChk").onchange = () => api("/api/info/replay/config", "POST", { dc_remove: $("replayDcChk").checked });
+$("replayUseRfChk").onchange = () => api("/api/info/replay/config", "POST", { use_recording_rf: $("replayUseRfChk").checked });
+
+$("replaySeekRange").oninput = () => {
+  replaySeeking = true;
+  const dur = (state && state.info_replay && state.info_replay.duration_s) || 0;
+  $("replayPosText").textContent = fmtClock(dur * Number($("replaySeekRange").value) / 1000);
+};
+$("replaySeekRange").onchange = async () => {
+  const dur = (state && state.info_replay && state.info_replay.duration_s) || 0;
+  const pos = dur * Number($("replaySeekRange").value) / 1000;
+  await api("/api/info/replay/seek", "POST", { position_s: pos });
+  replaySeeking = false;
+};
+
+$("replayAdvApplyBtn").onclick = async () => {
+  const body = {};
+  const sr = parseInt($("replaySrInput").value, 10);
+  const fMhz = parseFloat($("replayFreqInput").value);
+  const bwKhz = parseFloat($("replayBwInput").value);
+  if (Number.isFinite(sr) && sr > 0) body.sample_rate_hz = sr;
+  if (Number.isFinite(fMhz) && fMhz > 0) body.freq_hz = Math.round(fMhz * 1e6);
+  if (Number.isFinite(bwKhz) && bwKhz > 0) body.bandwidth_hz = Math.round(bwKhz * 1e3);
+  await api("/api/info/replay/config", "POST", body);
+};
+$("replayAdvResetBtn").onclick = async () => {
+  const res = await api("/api/info/replay/config", "POST", { clear_rf_override: true, use_recording_rf: true });
+  if (!res.ok) return;
+  $("replaySrInput").value = "";
+  $("replayFreqInput").value = "";
+  $("replayBwInput").value = "";
+};
 // 提交干扰等级 + 密钥。"应用切换"按钮与等级下拉框共用：
 // 下拉框选中即生效，否则用户选完等级不点按钮时，卡片频点、生效波源、
 // 底部规则高亮都停留在旧等级，看起来像"选了没反应"。
@@ -689,7 +1861,8 @@ connectWs();
 async function pollState() {
   if (pageClosing || wsOk) return;  // 推送正常时无需轮询
   try {
-    const res = await fetch(`/api/state?ui_session=${uiSession}`);
+    const first = !state;
+    const res = await fetch(`/api/state?ui_session=${uiSession}&include_waterfall=${first ? "true" : "false"}`);
     if (res.ok && !pageClosing) { const s = await res.json(); s._ts = Date.now(); render(s); }
   } catch (_) {
     setLink(false);

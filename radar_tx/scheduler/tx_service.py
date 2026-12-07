@@ -19,6 +19,7 @@ import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
 import numpy as np
@@ -34,8 +35,10 @@ from ..protocol.serial_frame import (
     ALL_CMDS, CMD_FIELD_STATUS, CMD_INTERFERENCE_KEY, CMD_ROBOT_AMMO,
     CMD_ROBOT_BUFF, CMD_ROBOT_HP, CMD_ROBOT_POSITION, SerialFrameBuilder,
 )
+from ..replay.iq_player import IqRecordingPlayer, ReplayBlock
 from ..sim.loopback import LoopbackDecoder
 from ..waveform.gfsk import GfskModulator
+from ..waveform.spectrum import SpectrumTracker
 from ..waveform.stream import modulate_air_packets
 
 CMD_NAMES = {
@@ -103,6 +106,7 @@ class TxService:
         self.team = "red"
         self.safety_confirmed = False
         self.auto_vary = True
+        self.info_source = "sim"  # sim（模拟数据） / replay（无线电实录）
         self.jammer_level = 1
         # 规则：开局双方干扰波默认一级难度，密钥重置为随机值
         self.key = self._random_key().decode("ascii")
@@ -120,6 +124,10 @@ class TxService:
 
         # ---- 发射链路 ----
         self._mods: Dict[Tuple[str, str], GfskModulator] = {}
+        self._replay = IqRecordingPlayer()
+        self._replay_seek_gen = 0
+        self._replay_config_gen = 0
+        self._spectrum = SpectrumTracker()
         self._loopback = LoopbackDecoder(season)
         self._last_loopback: Dict[str, dict] = {"info": {}, "jammer": {}}
         # 回环解码线程池：解码必须离开发射线程，否则会拖慢仿真节拍（见 _make_backend）
@@ -221,6 +229,14 @@ class TxService:
             )
 
         def on_iq(iq: np.ndarray, wave: str = wave) -> None:
+            # 实录波形含真实信道噪声与频偏，仿真简易解调器（0 容错、无频偏估计）会恒报 0 帧，
+            # 容易误导用户以为实录损坏；实录模式仅做波形透传与频谱展示，不跑仿真回环。
+            if wave == "info" and self.info_source == "replay":
+                self._last_loopback["info"] = {
+                    "skipped": True,
+                    "note": "实录透传（跳过仿真解调）",
+                }
+                return
             # 回环解调放到独立线程：单周期解码约 15ms，若留在发射线程会挤占节拍，
             # 既让仿真跑得比实时慢，也把自身开销计入供样余量，出现虚假的负余量。
             self._decode_pool.submit(self._decode_loopback, wave, iq)
@@ -257,6 +273,29 @@ class TxService:
         name = "info" if wave == "info" else f"jammer_{self.jammer_level}"
         p = self.season.profile(self.team, name)
         return p.freq_hz, p.bandwidth_hz, p.power_dbm
+
+    def _effective_rf_locked(self, wave: str) -> Tuple[int, int, int, int]:
+        """当前生效 (freq_hz, bandwidth_hz, rule_power_dbm, sample_rate_hz)。"""
+        rule_freq, rule_bw, rule_power = self._rf_params(wave)
+        default_sr = self.season.modulation.SAMPLE_RATE_HZ
+        if wave == "info" and self.info_source == "replay" and self._replay.loaded:
+            st = self._replay.status(fallback_freq_hz=rule_freq, fallback_bw_hz=rule_bw)
+            return (
+                int(st["effective_freq_hz"] or rule_freq),
+                int(st["effective_bandwidth_hz"] or rule_bw),
+                rule_power,
+                int(st["sample_rate_hz"] or default_sr),
+            )
+        return rule_freq, rule_bw, rule_power, default_sr
+
+    def _require_info_stopped_locked(self, action: str) -> None:
+        thread = self._threads.get("info")
+        if self.info_running or (thread is not None and thread.is_alive()):
+            raise ValueError(f"信息波正在发射或收尾，请先停止后再{action}")
+
+    def _replay_snapshot_locked(self) -> dict:
+        rule_freq, rule_bw, _ = self._rf_params("info")
+        return self._replay.status(fallback_freq_hz=rule_freq, fallback_bw_hz=rule_bw)
 
     def _gen_payload(self, cmd_id: int) -> bytes:
         """生成语义合法的业务载荷（自动变化/随机按钮共用）。"""
@@ -304,6 +343,80 @@ class TxService:
                        for _ in range(self.season.key_len)).encode("ascii")
 
     # ==================== 发射线程 ====================
+
+    def _replay_engine_loop(self, run_id: int) -> None:
+        """信息波无线电实录回放线程：单线程预取下一块 IQ 与推流重叠，防止大文件缺页欠采。"""
+        block_samples = self._tx_block_samples("info")
+        next_tick = time.monotonic()
+        finished_naturally = False
+
+        def fetch_next(after: Optional[ReplayBlock] = None, expected: Optional[Tuple[int, int]] = None):
+            with self._lock:
+                generation = (self._replay_seek_gen, self._replay_config_gen)
+                if expected is not None and generation != expected:
+                    return None, expected
+                rule_freq, rule_bw, _ = self._rf_params("info")
+            block = self._replay.prepare_block(
+                block_samples,
+                fallback_freq_hz=rule_freq,
+                fallback_bw_hz=rule_bw,
+                after=after,
+            )
+            return block, generation
+
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="replay-io")
+        pending = None
+        try:
+            while not self._stop.is_set():
+                with self._lock:
+                    if self._run_ids["info"] != run_id or not self.info_running:
+                        break
+                try:
+                    block, generation = fetch_next() if pending is None else pending.result()
+                    pending = None
+                    with self._lock:
+                        if self._run_ids["info"] != run_id or not self.info_running:
+                            break
+                        if generation != (self._replay_seek_gen, self._replay_config_gen):
+                            # 拖拽或改参可能在等待预读时发生，丢弃旧块及其 EOF。
+                            next_tick = time.monotonic()
+                            continue
+                        if block is None:
+                            finished_naturally = True
+                            self._run_ids["info"] += 1
+                            self.info_running = False
+                            break
+                        iq = block.iq
+                        sample_rate = block.rf["sample_rate_hz"]
+                        freq = block.rf["freq_hz"]
+                        bw = block.rf["bandwidth_hz"]
+                        backend = self.backends["info"]
+                        backend.configure(freq, bw, self.attenuation["info"], sample_rate)
+
+                    # 预读与推流重叠，只有已交给后端的样本才能推进播放位置。
+                    pending = pool.submit(fetch_next, block, generation)
+                    backend.transmit(iq)
+                    with self._lock:
+                        if generation[0] == self._replay_seek_gen:
+                            self._replay.commit_block(block)
+                    next_tick += len(iq) / sample_rate
+                    self._spectrum.update(
+                        "info", iq,
+                        freq_hz=freq,
+                        sample_rate_hz=sample_rate,
+                        reference="absolute",
+                    )
+                except Exception as exc:
+                    self._log(f"info 实录回放异常：{exc}")
+                    with self._lock:
+                        if self._run_ids["info"] == run_id:
+                            self._run_ids["info"] += 1
+                            self.info_running = False
+                    break
+                time.sleep(max(0.0, next_tick - time.monotonic()))
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        self._log("信息波实录播放完毕" if finished_naturally else "info 发射已停止")
 
     def _engine_loop(self, wave: str, run_id: int) -> None:
         period = max(1.0 / self.season.cycles_per_sec,
@@ -358,8 +471,14 @@ class TxService:
                         if not (self.info_running if wave == "info" else self.jammer_running):
                             break
                         freq, bw, _ = self._rf_params(wave)
-                        backend.configure(freq, bw, self.attenuation[wave],
-                                          self.season.modulation.SAMPLE_RATE_HZ)
+                        sample_rate = self.season.modulation.SAMPLE_RATE_HZ
+                        backend.configure(freq, bw, self.attenuation[wave], sample_rate)
+                    self._spectrum.update(
+                        wave, iq,
+                        freq_hz=freq,
+                        sample_rate_hz=sample_rate,
+                        reference="absolute",
+                    )
                     backend.transmit(iq)
                     cycle_index += 1
                 except Exception as exc:
@@ -421,12 +540,27 @@ class TxService:
                 raise ValueError("未勾选射频安全确认，禁止发射")
             if self.info_running if wave == "info" else self.jammer_running:
                 return
+            use_replay = (wave == "info" and self.info_source == "replay")
+            if use_replay and not self._replay.loaded:
+                raise ValueError("请先上传信息波无线电实录文件")
         # 上一轮线程可能还在收尾（最多一个周期）：先等它退出再起新线程。
         # 否则"停发后立刻再开"会有新旧两个线程同时向同一台设备推流。
         old = self._threads.get(wave)
         if old is not None and old.is_alive():
             old.join(timeout=1.0)
         with self._lock:
+            if not self.safety_confirmed:
+                raise ValueError("未勾选射频安全确认，禁止发射")
+            if self.info_running if wave == "info" else self.jammer_running:
+                return
+            old = self._threads.get(wave)
+            if old is not None and old.is_alive():
+                raise ValueError("上一轮发射正在收尾，请稍后重试")
+            use_replay = (wave == "info" and self.info_source == "replay")
+            if use_replay and not self._replay.loaded:
+                raise ValueError("请先上传信息波无线电实录文件")
+            if use_replay and self._replay.status()["eof"]:
+                self._replay.reset_cursor()
             if wave == "info":
                 self.info_running = True
             else:
@@ -434,35 +568,47 @@ class TxService:
             # 换发新的 run_id，令任何仍在收尾的旧线程失效
             self._run_ids[wave] += 1
             run_id = self._run_ids[wave]
-            # 新一轮从零相位、零滤波历史起步：中断期间射频是静的，
-            # 若接着上一轮残留的相位发，开头会凭空多出一个相位跳变。
-            self._modulator(wave).reset()
+            self.backends[wave].reset_stream()
+            if not use_replay:
+                # 新一轮从零相位、零滤波历史起步：中断期间射频是静的，
+                # 若接着上一轮残留的相位发，开头会凭空多出一个相位跳变。
+                self._modulator(wave).reset()
 
         # 预热设备：首次 configure 要打开 USB 上下文并重算采样时钟，实测 3~4 秒。
         # 留在发射线程里做会一直占着服务锁，WebSocket 推送和所有 API 一起卡住，
         # 用户点完"开始发射"看到的是一片无响应。放在这里只阻塞这一次请求，
         # 之后线程里的 configure 因为参数已生效会直接跳过，不重复下发。
         if self._assignments.get(wave):
-            freq, bw, _ = self._rf_params(wave)
+            with self._lock:
+                if self._run_ids[wave] != run_id:
+                    return
+                freq, bw, _, sample_rate = self._effective_rf_locked(wave)
+                atten = self.attenuation[wave]
             try:
-                self.backends[wave].configure(
-                    freq, bw, self.attenuation[wave],
-                    self.season.modulation.SAMPLE_RATE_HZ)
+                self.backends[wave].configure(freq, bw, atten, sample_rate)
             except Exception as exc:
                 with self._lock:
-                    self._run_ids[wave] += 1
-                    if wave == "info":
-                        self.info_running = False
-                    else:
-                        self.jammer_running = False
+                    if self._run_ids[wave] == run_id:
+                        self._run_ids[wave] += 1
+                        if wave == "info":
+                            self.info_running = False
+                        else:
+                            self.jammer_running = False
                 self._log(f"{wave} 设备初始化失败：{exc}")
                 raise ValueError(f"设备初始化失败：{exc}") from exc
 
-        thread = threading.Thread(target=self._engine_loop, args=(wave, run_id),
-                                  daemon=True, name=f"tx-{wave}")
-        self._threads[wave] = thread
-        thread.start()
-        self._log(f"{wave} 开始发射")
+        if use_replay:
+            thread = threading.Thread(target=self._replay_engine_loop, args=(run_id,),
+                                      daemon=True, name="tx-info-replay")
+        else:
+            thread = threading.Thread(target=self._engine_loop, args=(wave, run_id),
+                                      daemon=True, name=f"tx-{wave}")
+        with self._lock:
+            if self._run_ids[wave] != run_id:
+                return
+            self._threads[wave] = thread
+            thread.start()
+        self._log("info 开始播放无线电实录" if use_replay else f"{wave} 开始发射")
 
     def stop(self, wave: str) -> None:
         with self._lock:
@@ -502,6 +648,7 @@ class TxService:
             raise ValueError("阵营必须为 red / blue")
         with self._lock:
             self.team = team
+            self._replay_config_gen += 1
             self._mods.clear()  # 阵营切换即换频点/带宽，调制器缓存失效
         self._log(f"阵营切换为 {team}")
 
@@ -513,6 +660,125 @@ class TxService:
                 # 会一直停留在锁定态，看起来像自动变化开关失效
                 for st in self.cmds.values():
                     st.auto_vary = True
+
+    # ---- 信息波无线电实录控制 ----
+
+    def set_info_source(self, source: str) -> None:
+        if source not in ("sim", "replay"):
+            raise ValueError("信息波信号源必须为 sim / replay")
+        with self._lock:
+            if self.info_source == source:
+                return
+            self._require_info_stopped_locked("切换信号源")
+            self.info_source = source
+            self._last_loopback["info"] = {}
+            self._spectrum.clear("info")
+        self._log(f"信息波信号源切换为：{'无线电实录' if source == 'replay' else '模拟数据'}")
+
+    def allocate_replay_upload_path(self, filename: str) -> Path:
+        with self._lock:
+            self._require_info_stopped_locked("上传实录文件")
+        return self._replay.allocate_staging_path(filename)
+
+    def load_replay_file(
+        self,
+        path: Path,
+        filename: str,
+        *,
+        companion_meta: Optional[dict] = None,
+        companion_name: str = "",
+        sample_rate_hz: Optional[int] = None,
+        freq_hz: Optional[int] = None,
+        bandwidth_hz: Optional[int] = None,
+        switch_to_replay: bool = True,
+    ) -> dict:
+        with self._lock:
+            self._require_info_stopped_locked("加载实录文件")
+            self._replay.load_file(
+                path,
+                filename,
+                companion_meta=companion_meta,
+                companion_name=companion_name,
+                sample_rate_hz=sample_rate_hz,
+                freq_hz=freq_hz,
+                bandwidth_hz=bandwidth_hz,
+            )
+            if switch_to_replay:
+                self.info_source = "replay"
+            self._spectrum.clear("info")
+            snap = self._replay_snapshot_locked()
+        self._log(
+            f"已加载信息波实录 {filename}（{snap['duration_s']:.2f} s，"
+            f"{snap['sample_rate_hz'] / 1e6:.3f} MS/s，峰值 {snap['raw_peak']:.3g}）"
+        )
+        return snap
+
+    def apply_replay_companion(
+        self, meta: dict, companion_name: str = "", *, recording_id: Optional[int] = None,
+    ) -> dict:
+        with self._lock:
+            self._require_info_stopped_locked("导入配套参数 JSON")
+            self._replay.apply_companion(meta, companion_name=companion_name, recording_id=recording_id)
+            snap = self._replay_snapshot_locked()
+        self._log(
+            f"已应用实录配套参数 {companion_name or 'JSON'}（{snap['segment_count']} 段，"
+            f"采样率 {snap['sample_rate_hz'] / 1e6:.3f} MS/s）"
+        )
+        return snap
+
+    def configure_replay(
+        self,
+        *,
+        loop: Optional[bool] = None,
+        auto_normalize: Optional[bool] = None,
+        dc_remove: Optional[bool] = None,
+        use_recording_rf: Optional[bool] = None,
+        locked_segment: Optional[int] = None,
+        clear_segment_lock: bool = False,
+        sample_rate_hz: Optional[int] = None,
+        freq_hz: Optional[int] = None,
+        bandwidth_hz: Optional[int] = None,
+        clear_rf_override: bool = False,
+    ) -> dict:
+        with self._lock:
+            self._replay.configure(
+                loop=loop,
+                auto_normalize=auto_normalize,
+                dc_remove=dc_remove,
+                use_recording_rf=use_recording_rf,
+                locked_segment=locked_segment,
+                clear_segment_lock=clear_segment_lock,
+                sample_rate_hz=sample_rate_hz,
+                freq_hz=freq_hz,
+                bandwidth_hz=bandwidth_hz,
+                clear_rf_override=clear_rf_override,
+            )
+            if locked_segment is not None or clear_segment_lock:
+                self._replay_seek_gen += 1
+            self._replay_config_gen += 1
+            return self._replay_snapshot_locked()
+
+    def seek_replay(self, position_s: float) -> dict:
+        with self._lock:
+            self._replay.seek(position_s)
+            self._replay_seek_gen += 1
+            return self._replay_snapshot_locked()
+
+    def seek_replay_segment(self, segment_index: int, *, lock: Optional[bool] = None) -> dict:
+        with self._lock:
+            self._replay.seek_segment(segment_index, lock=lock)
+            self._replay_seek_gen += 1
+            snap = self._replay_snapshot_locked()
+        mode_str = "并锁定单段循环" if lock is True else ("并解除段锁定" if lock is False else "")
+        self._log(f"信息波实录跳转到第 {segment_index + 1} 段{mode_str}")
+        return snap
+
+    def unload_replay(self) -> None:
+        with self._lock:
+            self._require_info_stopped_locked("卸载实录文件")
+            self._replay.unload()
+            self._spectrum.clear("info")
+        self._log("已卸载信息波无线电实录")
 
     def set_command(self, cmd_id: int, enabled: Optional[bool] = None,
                     payload_hex: Optional[str] = None) -> None:
@@ -652,11 +918,12 @@ class TxService:
         self._decode_pool.shutdown(wait=False, cancel_futures=True)
         for backend in self.backends.values():
             backend.close()
+        self._replay.close()
         self._log("服务已关闭")
 
     # ==================== 状态快照（Web） ====================
 
-    def snapshot(self) -> dict:
+    def snapshot(self, *, include_waterfall: bool = False) -> dict:
         with self._lock:
             commands = [
                 {
@@ -670,8 +937,8 @@ class TxService:
                 }
                 for cmd in INFO_CMDS
             ]
-            info_freq, info_bw, info_power = self._rf_params("info")
-            jam_freq, jam_bw, jam_power = self._rf_params("jammer")
+            info_freq, info_bw, info_power, info_sr = self._effective_rf_locked("info")
+            jam_freq, jam_bw, jam_power, jam_sr = self._effective_rf_locked("jammer")
             return {
                 "season": self.season.season,
                 "mode": self._current_mode_locked(),
@@ -682,11 +949,15 @@ class TxService:
                 "team": self.team,
                 "safety_confirmed": self.safety_confirmed,
                 "auto_vary": self.auto_vary,
+                "info_source": self.info_source,
+                "info_replay": self._replay_snapshot_locked(),
                 "key": self.key,
                 "commands": commands,
                 "info": {
                     "running": self.info_running,
+                    "source": self.info_source,
                     "freq_hz": info_freq, "bandwidth_hz": info_bw, "power_dbm": info_power,
+                    "sample_rate_hz": info_sr,
                     "attenuation_db": self.attenuation["info"],
                     "stats": self.backends["info"].stats.__dict__.copy(),
                     "loopback": self._last_loopback.get("info", {}),
@@ -695,10 +966,12 @@ class TxService:
                     "running": self.jammer_running,
                     "level": self.jammer_level,
                     "freq_hz": jam_freq, "bandwidth_hz": jam_bw, "power_dbm": jam_power,
+                    "sample_rate_hz": jam_sr,
                     "attenuation_db": self.attenuation["jammer"],
                     "stats": self.backends["jammer"].stats.__dict__.copy(),
                     "loopback": self._last_loopback.get("jammer", {}),
                 },
+                "spectrum": self._spectrum.snapshot_all(include_waterfall=include_waterfall),
                 "logs": list(self._logs),
             }
 

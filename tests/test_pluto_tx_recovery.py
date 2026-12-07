@@ -10,6 +10,7 @@ Pluto 走 USB 时掉线重连会换端口号（实测 usb:2.13.5 → usb:2.15.5 
 import sys
 import types
 
+import numpy as np
 import pytest
 
 from radar_tx.device.pluto_tx import PlutoTx, _is_disconnect, resolve_uri
@@ -64,6 +65,24 @@ def test_apply_config_is_remembered(fake_hardware):
     tx._serial = "fake-serial-0001"  # 预设 serial，避免触发真实设备扫描
     tx._apply_config(433_200_000, 250_000, 40.0, 1_000_000)
     assert tx._last_config == (433_200_000, 250_000, 40.0, 1_000_000)
+
+
+def test_pluto_applies_sample_rate_change_and_drops_samples_on_retune(fake_hardware):
+    tx = PlutoTx("usb:fake", block_samples=8)
+    tx.configure(433_200_000, 540_000, 40, 1_000_000)
+    sdr = fake_hardware[0]
+    blocks = []
+    sdr.tx = blocks.append
+
+    tx.configure(433_200_000, 540_000, 40, 2_000_000)
+    assert sdr.sample_rate == 2_000_000
+    tx.transmit(np.full(10, 0.25, dtype=np.complex64))
+    tx.configure(433_200_000, 540_000, 41, 2_000_000)
+    assert tx._pending.size == 2
+
+    tx.configure(433_920_000, 540_000, 41, 2_000_000)
+    tx.transmit(np.full(5, 0.5, dtype=np.complex64))
+    np.testing.assert_array_equal(blocks[-1].real / 32767.0, [0.5] * 5 + [0.0] * 3)
 
 
 def test_reconnect_replays_rf_config(fake_hardware):

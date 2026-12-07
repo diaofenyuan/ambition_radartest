@@ -43,15 +43,18 @@ class TxBackend(abc.ABC):
         self._underflow_gap_s = underflow_gap_ms / 1000.0
 
     def configure(self, freq_hz: int, bandwidth_hz: int, attenuation_db: float, sample_rate: int) -> None:
-        self._sample_rate = sample_rate
         with self._lock:
             changed = (self.stats.freq_hz != freq_hz or self.stats.bandwidth_hz != bandwidth_hz
-                       or self.stats.attenuation_db != attenuation_db)
+                       or self.stats.attenuation_db != attenuation_db or self._sample_rate != sample_rate)
+            if changed or not self.stats.connected:
+                self._apply_config(freq_hz, bandwidth_hz, attenuation_db, sample_rate)
+            self._sample_rate = sample_rate
             self.stats.freq_hz = freq_hz
             self.stats.bandwidth_hz = bandwidth_hz
             self.stats.attenuation_db = attenuation_db
-        if changed or not self.stats.connected:
-            self._apply_config(freq_hz, bandwidth_hz, attenuation_db, sample_rate)
+
+    def reset_stream(self) -> None:
+        """开始新一轮推流时清理后端保留的跨周期样本。"""
 
     def transmit(self, iq: np.ndarray) -> None:
         """推送一段基带 IQ，并按供样余量做欠采告警。"""
@@ -73,8 +76,8 @@ class TxBackend(abc.ABC):
     def mute(self) -> None:
         """硬静音：衰减拉满（实现层可同时关本振）。"""
         with self._lock:
+            self._apply_mute()
             self.stats.attenuation_db = 89.0
-        self._apply_mute()
 
     def close(self) -> None:
         self._close()

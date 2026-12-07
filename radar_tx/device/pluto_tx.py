@@ -172,6 +172,10 @@ class PlutoTx(TxBackend):
         self._ensure_device()
 
     def _apply_config(self, freq_hz: int, bandwidth_hz: int, attenuation_db: float, sample_rate: int) -> None:
+        if self._last_config is not None:
+            old_freq, old_bw, _, old_rate = self._last_config
+            if (freq_hz, bandwidth_hz, sample_rate) != (old_freq, old_bw, old_rate):
+                self.reset_stream()
         # 先记下配置：设备随时可能掉线，重连后要靠这份记录把射频参数补回去
         self._last_config = (int(freq_hz), int(bandwidth_hz), float(attenuation_db), int(sample_rate))
         sdr = self._ensure_device()
@@ -187,6 +191,10 @@ class PlutoTx(TxBackend):
             sdr.tx_rf_bandwidth = bw
         # AD9361 发射增益域：0 dB 为最大功率，负值等效衰减
         _set_tx_gain(sdr, attenuation_db)
+
+    def reset_stream(self) -> None:
+        # 软件余量属于上一轮波形和射频配置，切换后不能混进新块。
+        self._pending = np.zeros(0, dtype=np.complex64)
 
     def _push(self, iq: np.ndarray) -> None:
         try:
