@@ -7,6 +7,7 @@ __pycache__/
 venv/
 
 # 本地/编辑器
+.DS_Store
 .idea/
 .vscode/
 *.log

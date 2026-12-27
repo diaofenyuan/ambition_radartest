@@ -141,20 +141,26 @@ DEVICE = DiscoveredDevice(
 )
 
 
-def test_scan_dedupes_same_board_and_ignores_non_pluto(monkeypatch):
-    # 装了 pylibiio 但缺 libiio 原生库时抛 TypeError 而非 ImportError，
-    # importorskip 兜不住，需自行降级为 skip。
+@pytest.fixture
+def iio_binding():
+    # 先按应用的加载顺序定位原生库，避免跳过使用本地 Framework 的扫描测试。
+    ok, detail = discovery.ensure_libiio_available()
+    if not ok:
+        pytest.skip(detail)
     try:
         import iio
     except Exception:
         pytest.skip("未加载到 libiio 原生库，跳过真机扫描用例")
+    return iio
 
+
+def test_scan_dedupes_same_board_and_ignores_non_pluto(monkeypatch, iio_binding):
     contexts = {
         "usb:1.6.5": "0456:b673 (Analog Devices Inc. PlutoSDR (ADALM-PLUTO)), serial=03df62",
         "ip:pluto.local": "fe80::1 (Analog Devices PlutoSDR Rev.B), serial=03df62",
         "ip:other.local": "192.168.1.9 (Some Other IIO Device), serial=other",
     }
-    monkeypatch.setattr(iio, "scan_contexts", lambda: contexts)
+    monkeypatch.setattr(iio_binding, "scan_contexts", lambda: contexts)
     # mDNS 名字的连通性探测会走真实网络，测试里固定为不可达，保证确定性
     monkeypatch.setattr(discovery, "_reachable", lambda uri, timeout_s=2.0: False)
     devices = scan_pluto_devices()
@@ -163,16 +169,11 @@ def test_scan_dedupes_same_board_and_ignores_non_pluto(monkeypatch):
     assert devices[0].serial == "03df62"
 
 
-def test_scan_drops_unreachable_mdns_uri(monkeypatch):
+def test_scan_drops_unreachable_mdns_uri(monkeypatch, iio_binding):
     # ip:pluto.local 在没有 mDNS 解析器的机器上会被普通 DNS 抢答（实测解析到公网
     # 198.20.0.21），照抄它绑定设备必然连不上。既然实测不通就必须丢弃，
     # 而不是把坏地址摆在界面上让人点。
-    try:
-        import iio
-    except Exception:
-        pytest.skip("未加载到 libiio 原生库，跳过真机扫描用例")
-
-    monkeypatch.setattr(iio, "scan_contexts",
+    monkeypatch.setattr(iio_binding, "scan_contexts",
                         lambda: {"ip:pluto.local": "fe80::1 (PlutoSDR Rev.B), serial=abc"})
     monkeypatch.setattr(discovery, "_reachable", lambda uri, timeout_s=2.0: False)
     assert scan_pluto_devices() == []

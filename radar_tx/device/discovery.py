@@ -95,10 +95,10 @@ def scan_pluto_devices() -> list[DiscoveredDevice]:
     """扫描当前主机可见的 PlutoSDR；无依赖或扫描失败时返回空列表。"""
     global _LAST_NOTE
     _LAST_NOTE = ""
-    # 必须在 import iio 之前把原生库目录挂进 PATH，否则 find_library 找不到
-    # libiio.dll，导入阶段直接抛 TypeError。
-    libiio_ok, _ = ensure_libiio_available()
+    # 先定位平台原生库，避免空列表被误判为设备未接入。
+    libiio_ok, detail = ensure_libiio_available()
     if not libiio_ok:
+        _LAST_NOTE = detail
         return []
     try:
         import iio  # 延迟导入：仿真环境无需安装 libiio 绑定

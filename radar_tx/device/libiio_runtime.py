@@ -10,8 +10,8 @@ pylibiio 只是一层 ctypes 外壳，本身不含原生库。Windows 下它在�
 `ensure_libiio_available()`。否则真机模式会表现为"扫描不到任何设备"，
 而仿真模式又一切正常，故障点被完全掩盖。
 
-版本约束：pylibiio 0.25 对应 libiio 0.25 的 ABI，libiio 1.x 改了符号名，
-不能混用（requirements.txt 已把绑定锁在 <1.0）。
+macOS 版使用虚拟环境内的 iio.framework，Windows 版使用随仓库提供的 DLL。
+两者均使用 libiio 0.x ABI，不能与 1.x 的 Python 绑定混用。
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ import os
 import sys
 from pathlib import Path
 
-# 随仓库分发的原生库目录（vendor/libiio 由 start.bat 首次运行时解压或手动放置）
+# 随仓库分发的 Windows 原生库目录
 _VENDOR_DIR = Path(__file__).resolve().parents[2] / "vendor" / "libiio"
 _DLL_NAME = "libiio.dll"
 
@@ -53,17 +53,43 @@ def find_libiio_dir() -> Path | None:
     return None
 
 
+def _prepare_macos() -> tuple[bool, str]:
+    """让 pylibiio 通过 ctypes 找到项目本地或系统已安装的 Framework。"""
+    from ctypes.util import find_library
+
+    frameworks = Path(sys.prefix) / "Frameworks"
+    if (frameworks / "iio.framework" / "iio").is_file():
+        paths = os.environ.get("DYLD_FRAMEWORK_PATH", "").split(os.pathsep)
+        if str(frameworks) not in paths:
+            os.environ["DYLD_FRAMEWORK_PATH"] = os.pathsep.join([str(frameworks), *filter(None, paths)])
+
+    library = find_library("iio")
+    if not library:
+        return False, "未找到 macOS 版 libiio，请运行 ./tools/install_libiio_macos.sh 后重启。仿真模式不受影响。"
+    try:
+        import iio
+        if iio.version[0] != 0:
+            return False, f"需要 libiio 0.x，当前加载的库为 {library}（{iio.version}）"
+    except (ImportError, OSError, AttributeError, TypeError) as exc:
+        return False, f"无法加载 macOS 版 libiio，请检查 Python 架构及依赖：{exc}"
+    return True, str(Path(library).parent)
+
+
 def ensure_libiio_available() -> tuple[bool, str]:
-    """把 libiio 目录挂进 DLL 搜索路径。
+    """准备当前平台的原生库搜索路径。
 
     返回 (是否可用, 说明)。说明在成功时是目录路径，失败时是给人看的排查提示。
     """
     global _ready_dir
-    if sys.platform != "win32":
-        # Linux/macOS 由系统包管理器安装，find_library 能自己找到
-        return True, ""
     if _ready_dir is not None:
         return True, str(_ready_dir)
+    if sys.platform == "darwin":
+        ok, detail = _prepare_macos()
+        if ok:
+            _ready_dir = Path(detail)
+        return ok, detail
+    if sys.platform != "win32":
+        return True, ""
 
     d = find_libiio_dir()
     if d is None:
