@@ -12,16 +12,13 @@ import pytest
 
 from radar_tx.config import load_season_config
 from radar_tx.protocol.air_frame import AIR_FRAME_LEN, ACCESS_CODE_INFO, AirStreamChunker
-from radar_tx.waveform.gfsk import GfskModulator, gaussian_taps
+from radar_tx.waveform.gfsk import GfskModulator
 from radar_tx.waveform.stream import modulate_air_packets
 
 SEASON = load_season_config()
-SPB = AIR_FRAME_LEN * 8 * SEASON.modulation.SAMPLES_PER_SYMBOL  # 单个空口包的样点数
-DELAY = (len(gaussian_taps(SEASON.modulation)) - 1) // 2        # 高斯滤波器群延迟
 
 
-def _packets(n_bytes: int = 140):
-    """一个周期的空口包（140B → 9 个包，包内容各不相同）。"""
+def _packets(n_bytes: int = 150):
     return AirStreamChunker(ACCESS_CODE_INFO).feed(bytes(range(n_bytes)))
 
 
@@ -41,34 +38,22 @@ def test_instantaneous_deviation_never_exceeds_design(team, wave):
     频偏；只要跨包相位连续，这个界就自然成立。逐包调制会在这里被抓住。
     """
     profile = SEASON.profile(team, wave)
-    iq = modulate_air_packets(_packets(), GfskModulator(SEASON.modulation, profile))
+    packets = _packets()
+    iq = modulate_air_packets(packets, GfskModulator(SEASON.modulation, profile))
+    assert len(iq) == len(packets) * AIR_FRAME_LEN * 8 * 47 == 7 * 10152
     peak = float(np.abs(_freq(iq)).max())
     assert peak <= profile.freq_deviation_hz * 1.0001, f"{team}/{wave} 瞬时频偏越界 {peak:.0f} Hz"
 
 
 def test_cross_cycle_keeps_filter_state_and_phase():
-    """同一调制器连发两个周期，等效于一次发两周期。
-
-    除第一块末尾 delay 个样点（整段收尾需要补零，属设计内差异）外，
-    两周期波形必须逐点一致——这证明滤波器尾样本与累积相位确实跨周期传递了。
-    """
-    packets = _packets()
+    """整段与分块调制逐样本一致，包含滤波器跨边界的完整窗口。"""
     profile = SEASON.profile("red", "info")
-    whole = modulate_air_packets(packets * 2, GfskModulator(SEASON.modulation, profile))
-
+    data = b"".join(_packets())
+    whole = GfskModulator(SEASON.modulation, profile).modulate_stream(data * 2)
     modulator = GfskModulator(SEASON.modulation, profile)
-    split = np.concatenate([modulate_air_packets(packets, modulator) for _ in range(2)])
-
-    cycle_samples = len(packets) * SPB
-    assert len(whole) == len(split) == 2 * cycle_samples
-
-    diff = np.abs(_freq(whole) - _freq(split))
-    # 累积相位不同只造成整体相位旋转，鉴频结果与绝对相位无关，差异只剩 float32 噪声
-    # （实测 ~0.04 Hz，相对 248.7 kHz 频偏约 1.6e-7）。真正的相位跳变是几十 kHz 量级。
-    # 分块末尾有 delay 个样点的滤波窗口越过了块尾（整段收尾时补零），
-    # 从 N-delay-1 起才允许出现差异。
-    assert diff[: cycle_samples - DELAY - 1].max() < 1.0
-    assert diff[cycle_samples:].max() < 1.0
+    split = np.concatenate([modulator.modulate_stream(data) for _ in range(2)])
+    np.testing.assert_allclose(split, whole, atol=2e-6)
+    assert np.abs(_freq(whole) - _freq(split)).max() < 1.0
 
 
 def test_reset_makes_next_block_start_cold():

@@ -3,7 +3,7 @@
 
 这是模拟发射系统最关键的正确性链路：波形层任何参数错配（频偏、符号率、
 比特序、滤波群延迟）都会在这里暴露。
-调制参数与规则手册 V2.2.0 表 5-23 / 附录 1 对齐校验亦在此覆盖。
+调制参数与规则手册 V1.1.0 附录 1 表 1 对齐校验亦在此覆盖。
 """
 
 import math
@@ -24,23 +24,15 @@ from radar_tx.waveform.stream import modulate_air_packets
 SEASON = load_season_config()
 
 
-def test_rf_profiles_match_rule_table_5_23():
-    """与官方规则手册表 5-23 逐项核对：频点 / 带宽 / 功率 / 调频灵敏度。"""
-    expected = {
-        ("red", "info"): (433_200_000, 540_000, -60, 1.5628),
-        ("red", "jammer_1"): (432_200_000, 940_000, -10, 2.8194),
-        ("red", "jammer_2"): (432_500_000, 860_000, -10, 2.5681),
-        ("red", "jammer_3"): (432_800_000, 250_000, -10, 0.6517),
-        ("blue", "info"): (433_920_000, 540_000, -60, 1.5628),
-        ("blue", "jammer_1"): (434_920_000, 940_000, -10, 2.8194),
-        ("blue", "jammer_2"): (434_620_000, 860_000, -10, 2.5681),
-        ("blue", "jammer_3"): (434_320_000, 250_000, -10, 0.6517),
-    }
-    for (team, wave), (freq, bw, power, sens) in expected.items():
+@pytest.mark.parametrize("team", ["red", "blue"])
+def test_rf_profiles_match_2027_appendix(team):
+    for wave, freq in (("info", 433_200_000), ("jammer_1", 432_700_000),
+                       ("jammer_2", 432_900_000), ("jammer_3", 433_100_000)):
         p = SEASON.profile(team, wave)
-        assert (p.freq_hz, p.bandwidth_hz, p.power_dbm) == (freq, bw, power), (team, wave)
+        assert (p.freq_hz, p.bandwidth_hz) == (freq, 540_000)
+        assert p.power_dbm == (-60 if wave == "info" else -40)
         got = 2 * math.pi * p.freq_deviation_hz / SEASON.modulation.SAMPLE_RATE_HZ
-        assert round(got, 4) == sens, (team, wave, got)
+        assert round(got, 4) == 1.5628
 
 
 def test_modulation_params_match_rule():
@@ -70,29 +62,29 @@ def test_freq_deviation_follows_loaded_symbol_rate():
 
 @pytest.mark.parametrize("team", ["red", "blue"])
 def test_info_wave_loopback(team):
-    # 信息波周期流：5 命令帧 = 33+21+19+17+50 = 140B（规则 1400B/s 全有效数据）
+    # 信息波周期流：5 命令帧 = 33+21+19+21+56 = 150B（规则 1500B/s 全有效数据）
     builder = SerialFrameBuilder()
     stream = (builder.pack_position(range(12))
               + builder.pack_hp([100, 200, 300, 400, 0, 600])
               + builder.pack_ammo([10, 20, 30, 40, 50])
               + builder.pack_field_status(100, 2000, 3)
-              + builder.pack_buff(os.urandom(41)))
-    assert len(stream) == 140
-    # 连续喂入三个周期：420B 恰好 28 个空口包，且跨周期帧能完整恢复
+              + builder.pack_buff(os.urandom(47)))
+    assert len(stream) == 150
+    # 连续喂入七个周期：1050B 恰好 50 个空口包，且跨周期帧能完整恢复
     chunker = AirStreamChunker(SEASON.access_code_info)
     packets = []
-    for _ in range(3):
+    for _ in range(7):
         packets.extend(chunker.feed(stream))
-    assert len(packets) == 28
+    assert len(packets) == 50
     profile = SEASON.profile(team, "info")
     iq = modulate_air_packets(packets, GfskModulator(SEASON.modulation, profile))
 
     result = LoopbackDecoder(SEASON).decode(iq, is_info=True)
     expected_cmds = [CMD_ROBOT_POSITION, CMD_ROBOT_HP, CMD_ROBOT_AMMO, CMD_FIELD_STATUS, CMD_ROBOT_BUFF]
-    assert [f.cmd_id for f in result.frames] == expected_cmds * 3
-    assert len(result.frames[4].payload) == 41
+    assert [f.cmd_id for f in result.frames] == expected_cmds * 7
+    assert len(result.frames[4].payload) == 47
     assert result.frames[1].payload == bytes.fromhex(
-        "6400c8002c01900100005802")  # 第 5 项保留位为 0
+        "640000002c01900100005802")  # 第 2、5 项保留位为 0
 
 
 @pytest.mark.parametrize("team", ["red", "blue"])
@@ -104,7 +96,7 @@ def test_jammer_wave_loopback_with_sof_offset(team, level):
     offset = 7  # 非对齐偏移，验证滑窗恢复
     stream = os.urandom(offset) + key_frame + os.urandom(135 - offset - len(key_frame))
     packets = AirStreamChunker(ACCESS_CODE_INTERFERE).feed(stream)
-    assert len(packets) == 9
+    assert len(packets) == 6
     profile = SEASON.profile(team, f"jammer_{level}")
     iq = modulate_air_packets(packets, GfskModulator(SEASON.modulation, profile))
 

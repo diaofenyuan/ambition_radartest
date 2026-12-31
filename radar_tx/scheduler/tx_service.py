@@ -18,7 +18,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
@@ -30,42 +30,33 @@ from ..device.discovery import DiscoveredDevice, last_scan_note, scan_pluto_devi
 from ..device.libiio_runtime import unavailable_reason as libiio_unavailable_reason
 from ..device.pluto_tx import PlutoTx
 from ..device.virtual_sdr import VirtualSdr
-from ..protocol.air_frame import AIR_FRAME_LEN, AIR_PAYLOAD_LEN, AirStreamChunker
+from ..protocol.air_frame import AIR_FRAME_LEN, AIR_PAYLOAD_LEN
 from ..protocol.serial_frame import (
-    ALL_CMDS, CMD_FIELD_STATUS, CMD_INTERFERENCE_KEY, CMD_ROBOT_AMMO,
+    CMD_PAYLOAD_LEN, CMD_FIELD_STATUS, CMD_INTERFERENCE_KEY, CMD_ROBOT_AMMO,
     CMD_ROBOT_BUFF, CMD_ROBOT_HP, CMD_ROBOT_POSITION, SerialFrameBuilder,
+    SERIAL_OVERHEAD, normalize_key,
 )
 from ..replay.iq_player import IqRecordingPlayer, ReplayBlock
 from ..sim.loopback import LoopbackDecoder
-from ..waveform.gfsk import GfskModulator
 from ..waveform.spectrum import SpectrumTracker
-from ..waveform.stream import modulate_air_packets
+from ..waveform.stream import AirWaveStream
 
 CMD_NAMES = {
     CMD_ROBOT_POSITION: "机器人位置",
     CMD_ROBOT_HP: "机器人血量",
     CMD_ROBOT_AMMO: "机器人弹量",
-    CMD_FIELD_STATUS: "场地状态",
-    CMD_ROBOT_BUFF: "增益/姿态",
+    CMD_FIELD_STATUS: "金币、增益点与阵地",
+    CMD_ROBOT_BUFF: "增益、姿态与装甲加固",
     CMD_INTERFERENCE_KEY: "干扰密钥",
 }
 INFO_CMDS = (CMD_ROBOT_POSITION, CMD_ROBOT_HP, CMD_ROBOT_AMMO, CMD_FIELD_STATUS, CMD_ROBOT_BUFF)
 
-# 各命令业务载荷字节数（2026 通信协议 V2.0.0 表 1-44 ~ 1-49）
-CMD_PAYLOAD_LEN = {
-    CMD_ROBOT_POSITION: 24, CMD_ROBOT_HP: 12, CMD_ROBOT_AMMO: 10,
-    CMD_FIELD_STATUS: 8, CMD_ROBOT_BUFF: 41, CMD_INTERFERENCE_KEY: 6,
-}
-
 # 密钥字符集：规则为"6 位数字字母组合"
 _KEY_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-# 规则表 5-23 波源名称（用于 Web 规则核对面板）
 WAVE_LABELS = {
-    ("red", "info"): "红方广播源", ("red", "jammer_1"): "红方一级干扰源",
-    ("red", "jammer_2"): "红方二级干扰源", ("red", "jammer_3"): "红方三级干扰源",
-    ("blue", "info"): "蓝方广播源", ("blue", "jammer_1"): "蓝方一级干扰源",
-    ("blue", "jammer_2"): "蓝方二级干扰源", ("blue", "jammer_3"): "蓝方三级干扰源",
+    "info": "信息波", "jammer_1": "一级干扰波",
+    "jammer_2": "二级干扰波", "jammer_3": "三级干扰波",
 }
 
 # 敌方场地坐标范围（cm），用于自动变化载荷的随机游走
@@ -110,6 +101,7 @@ class TxService:
         self.jammer_level = 1
         # 规则：开局双方干扰波默认一级难度，密钥重置为随机值
         self.key = self._random_key().decode("ascii")
+        self._manual_key = False
         self.info_running = False
         self.jammer_running = False
         self.attenuation = {
@@ -121,17 +113,20 @@ class TxService:
         }
         self._coords = [random.randint(0, _FIELD_X_CM) if i % 2 == 0 else random.randint(0, _FIELD_Y_CM)
                         for i in range(12)]
+        self._coords[2:4] = self._coords[8:10] = [0, 0]
 
         # ---- 发射链路 ----
-        self._mods: Dict[Tuple[str, str], GfskModulator] = {}
         self._replay = IqRecordingPlayer()
         self._replay_seek_gen = 0
         self._replay_config_gen = 0
         self._spectrum = SpectrumTracker()
-        self._loopback = LoopbackDecoder(season)
+        self._loopback: Dict[str, LoopbackDecoder] = {}
         self._last_loopback: Dict[str, dict] = {"info": {}, "jammer": {}}
-        # 回环解码线程池：解码必须离开发射线程，否则会拖慢仿真节拍（见 _make_backend）
-        self._decode_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="loopback")
+        # 每路有序消费 IQ，避免多线程调度颠倒前后两个分片。
+        self._decode_pools = {
+            wave: ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"loopback-{wave}")
+            for wave in ("info", "jammer")
+        }
         self._discovered_devices = self._read_devices()
         if self.devices.mode == "pluto":
             # 兼容原有配置文件模式：启动即按配置 URI 绑定，仍可在界面上改绑扫描到的设备
@@ -149,7 +144,7 @@ class TxService:
         )
         capacity = self._capacity_snapshot()
         if not capacity["ok"]:
-            # 业务帧变长后可能塞不进 100 ms 空口周期，必须显式暴露而不是静默跑偏
+            # 业务帧变长后可能塞不进 100 ms 空口周期，必须显式暴露
             self._log(f"空口容量告警：{capacity['note']}")
 
     # ==================== 内部工具 ====================
@@ -210,14 +205,7 @@ class TxService:
         return {"uri": uri, "model": self._model_for_uri_locked(uri), "virtual": False}
 
     def _tx_block_samples(self, wave: str) -> int:
-        mod = self.season.modulation
-        nominal_samples = mod.SAMPLE_RATE_HZ // self.season.cycles_per_sec
-        payload_bytes = (self.season.info_bytes_per_cycle if wave == "info"
-                         else self.season.jammer_bytes_per_cycle)
-        # 定长块至少要装下平均产出，否则跨周期余量会持续堆积。
-        waveform_samples = math.ceil(
-            payload_bytes * AIR_FRAME_LEN * 8 * mod.SAMPLES_PER_SYMBOL / AIR_PAYLOAD_LEN)
-        return max(nominal_samples, waveform_samples)
+        return self.season.modulation.SAMPLE_RATE_HZ // self.season.cycles_per_sec
 
     def _make_backend(self, wave: str) -> TxBackend:
         uri = self._assignments.get(wave)
@@ -237,36 +225,34 @@ class TxService:
                     "note": "实录透传（跳过仿真解调）",
                 }
                 return
-            # 回环解调放到独立线程：单周期解码约 15ms，若留在发射线程会挤占节拍，
-            # 既让仿真跑得比实时慢，也把自身开销计入供样余量，出现虚假的负余量。
-            self._decode_pool.submit(self._decode_loopback, wave, iq)
+            self._decode_pools[wave].submit(self._decode_loopback, wave, iq, self._loopback[wave])
 
         return VirtualSdr(
             sample_rate=self.season.modulation.SAMPLE_RATE_HZ,
             on_iq=on_iq,
             underflow_gap_ms=self.devices.underflow_gap_ms,
-            realtime=True,
+            # 调度线程已按绝对截止时间限速，避免再叠加虚拟推流的等待开销。
+            realtime=False,
         )
 
-    def _decode_loopback(self, wave: str, iq: np.ndarray) -> None:
-        """仿真回环自检：解码发射波形并缓存结果供诊断面板显示。"""
+    def _decode_loopback(self, wave: str, iq: np.ndarray, decoder: LoopbackDecoder) -> None:
         try:
-            result = self._loopback.decode(iq, is_info=(wave == "info"))
-            self._last_loopback[wave] = {
-                "ok": True,
+            result = decoder.decode(iq, is_info=(wave == "info"))
+            status = {
+                "ok": bool(result.air_payloads),
+                "error": "" if result.air_payloads else "未检出完整空口包",
                 "air_payloads": len(result.air_payloads),
                 "frames": len(result.frames),
                 "cmd_ids": [hex(f.cmd_id) for f in result.frames],
+                "total_packets": result.total_packets,
+                "total_frames": result.total_frames,
+                "cmd_rates_hz": result.cmd_rates_hz,
             }
-        except Exception as exc:  # 回环失败要暴露到界面而不是静默
-            self._last_loopback[wave] = {"ok": False, "error": str(exc)}
-
-    def _modulator(self, wave: str) -> GfskModulator:
-        key = (self.team, wave)
-        if key not in self._mods:
-            profile = self.season.profile(self.team, wave if wave == "info" else f"jammer_{self.jammer_level}")
-            self._mods[key] = GfskModulator(self.season.modulation, profile)
-        return self._mods[key]
+        except Exception as exc:
+            status = {"ok": False, "error": str(exc)}
+        with self._lock:
+            if self._loopback.get(wave) is decoder:
+                self._last_loopback[wave] = status
 
     def _rf_params(self, wave: str) -> Tuple[int, int, int]:
         """当前 (freq, bandwidth, rule_power) 三元组。"""
@@ -301,37 +287,48 @@ class TxService:
         """生成语义合法的业务载荷（自动变化/随机按钮共用）。"""
         if cmd_id == CMD_ROBOT_POSITION:
             # 随机游走，模拟场地内移动
-            for i in range(0, 12, 2):
+            for i in (0, 4, 6, 10):
                 self._coords[i] = max(0, min(_FIELD_X_CM, self._coords[i] + random.randint(-300, 300)))
                 self._coords[i + 1] = max(0, min(_FIELD_Y_CM, self._coords[i + 1] + random.randint(-200, 200)))
             return struct.pack("<12h", *self._coords)
         if cmd_id == CMD_ROBOT_HP:
-            # 表 1-45：英雄/工程/3步/4步/保留/哨兵，第 5 项保留。
-            hps = [random.randint(0, 600) for _ in range(6)]
-            hps[4] = 0
+            hps = [random.randint(0, 600) if i not in (1, 4) else 0 for i in range(6)]
             return struct.pack("<6H", *hps)
         if cmd_id == CMD_ROBOT_AMMO:
-            return struct.pack("<5H", *(random.randint(0, 500) for _ in range(5)))
+            return struct.pack("<5H", *(random.randint(0, 500) if i != 3 else 0 for i in range(5)))
         if cmd_id == CMD_FIELD_STATUS:
-            # 表 1-47：中央高地与前哨站的占领状态只使用 0、1、2。
-            flags = (
-                random.randint(0, 1)               # bit0 补给区占领
-                | random.randint(0, 2) << 1        # bit1-2 中央高地
-                | random.randint(0, 1) << 3        # bit3 梯形高地
-                | random.randint(0, 3) << 4        # bit4-5 堡垒增益点
-                | random.randint(0, 2) << 6        # bit6-7 前哨站增益点
-                | random.randint(0, 1) << 8        # bit8 基地增益点
-                | random.randint(0, 0x7F) << 9     # bit9-15 场地交互模块卡
-            )
-            return struct.pack("<HHI", random.randint(0, 2000), 2000, flags)
+            # 表 1-44：前哨、基地的激活值与第二个状态字中的阵地控制状态关联。
+            flags = random.getrandbits(1) | (random.getrandbits(1) << 13)
+            terrain = random.getrandbits(22)
+            # 表 5-21：中央高地归前哨阵地，基地仅初始拥有方可完全控制。
+            for i, side in enumerate(("red", "blue")):
+                outpost = random.randint(0, 2)
+                base = random.randint(1 if side == self.team else 0, 2)
+                terrain |= outpost << (22 + 2 * i)
+                terrain |= base << (26 + 2 * i)
+                flags |= (3 if outpost == 2 else random.randint(0, 2)) << (14 + 2 * i)
+                flags |= (4 if outpost == 2 else random.randint(0, 3)) << (18 + 3 * i)
+                flags |= (4 if base == 2 else random.randint(0, 3)) << (7 + 3 * i)
+                # 堡垒在原属方失去前哨阵地后生效。只模拟可判定的控制情形。
+                if outpost == 2:
+                    fortress = 4
+                elif side == self.team:
+                    fortress = random.randint(0, 3)
+                else:
+                    fortress = 0
+                flags |= fortress << (1 + 3 * i)
+            return struct.pack("<HHII", random.randint(0, 2000), 2000, flags, terrain)
         if cmd_id == CMD_ROBOT_BUFF:
-            # 表 1-48：5 台机器人各 7B 增益，尾部 6B 为哨兵姿态和各机器人主要状态。
-            buf = bytearray()
-            for _ in range(5):
-                buf += struct.pack("<BHBBH", random.randint(0, 100), random.randint(0, 50),
-                                   random.randint(0, 100), random.randint(0, 100), random.randint(0, 100))
-            buf.append(random.randint(1, 6))
-            buf += bytes(random.randint(0, 3) for _ in range(5))
+            # 表 1-45：保留槽 7..13、37 清零，末尾三项装甲情报使用毫米。
+            buf = bytearray(CMD_PAYLOAD_LEN[cmd_id])
+            for offset, status in ((0, 36), (14, 38), (21, 39), (28, 40)):
+                struct.pack_into("<BHBBH", buf, offset, random.randint(0, 100), random.randint(0, 50),
+                                 random.randint(0, 100), random.randint(0, 100), random.randint(0, 100))
+                buf[status] = random.randint(0, 3)
+            buf[35] = random.randint(1, 6)
+            if random.getrandbits(1):
+                struct.pack_into("<HHH", buf, 41, random.randint(30, 90), random.randint(20, 40),
+                                 random.randint(5, 20))
             return bytes(buf)
         if cmd_id == CMD_INTERFERENCE_KEY:
             return self._random_key()
@@ -419,31 +416,21 @@ class TxService:
         self._log("信息波实录播放完毕" if finished_naturally else "info 发射已停止")
 
     def _engine_loop(self, wave: str, run_id: int) -> None:
-        period = max(1.0 / self.season.cycles_per_sec,
-                     self._tx_block_samples(wave) / self.season.modulation.SAMPLE_RATE_HZ)
+        period = 1.0 / self.season.cycles_per_sec
         builder = SerialFrameBuilder()
-        # 空口流按 15 字节连续切片且跨周期保留余量（规则附录 1：数据流连续切分）
-        chunker = AirStreamChunker(
-            self.season.access_code_info if wave == "info" else self.season.access_code_interfere)
+        signal = AirWaveStream(self.season, "info" if wave == "info" else f"jammer_{self.jammer_level}")
         cycle_index = 0
         next_tick = time.monotonic()
 
-        def build(idx: int) -> np.ndarray:
-            """生成第 idx 周期的 IQ。
+        def build(idx: int) -> Tuple[np.ndarray, int, int]:
+            # 频点与密钥使用同一份快照，防止预调制的旧密钥被送到新等级频点。
+            with self._lock:
+                freq, bw, _ = self._rf_params(wave)
+                stream = (self._build_info_stream(builder) if wave == "info"
+                          else self._build_jammer_stream(builder, idx))
+            return signal.build(stream), freq, bw
 
-            单周期调制约 9 ms，若与推流串行，周期会变成 109 ms，10 Hz 掉到 9.2 Hz、
-            字节速率只剩标称的 91%；长跑时接收端按 10 Hz 处理就会一直"慢半拍"。
-            所以把它交给单独线程，与上一周期的推流重叠。
-            """
-            if wave == "info":
-                stream = self._build_info_stream(builder)
-            else:
-                stream = self._build_jammer_stream(builder, idx)
-            # 保留原始采样数和调制状态，定长块的补零与余量由真机后端处理。
-            return modulate_air_packets(chunker.feed(stream), self._modulator(wave))
-
-        # 单工作线程：调制状态（builder.seq、chunker 余量、调制器相位）只在它里面推进，
-        # 主线程不并发构建，避免 seq 乱序和相位错位。
+        # 首块同步构造，后续单线程预调制，避免分片、相位和帧序号乱序。
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"mod-{wave}")
         pending = None
         try:
@@ -458,7 +445,7 @@ class TxService:
                     break
                 next_tick += period  # 绝对截止时间调度，避免节拍漂移累积
                 try:
-                    iq = build(cycle_index) if pending is None else pending.result()
+                    iq, freq, bw = build(cycle_index) if pending is None else pending.result()
                     pending = pool.submit(build, cycle_index + 1)
                     backend = self.backends[wave]
                     # 衰减下发必须与 MUTE 的"衰减拉满"在同一把锁内，且下发前重新校验 run_id：
@@ -470,7 +457,6 @@ class TxService:
                             break
                         if not (self.info_running if wave == "info" else self.jammer_running):
                             break
-                        freq, bw, _ = self._rf_params(wave)
                         sample_rate = self.season.modulation.SAMPLE_RATE_HZ
                         backend.configure(freq, bw, self.attenuation[wave], sample_rate)
                     self._spectrum.update(
@@ -496,7 +482,7 @@ class TxService:
         self._log(f"{wave} 发射已停止")
 
     def _build_info_stream(self, builder: SerialFrameBuilder) -> bytes:
-        """信息波周期流：140B，默认全部为 0x0A01~0x0A05 有效帧（各命令 10Hz）。
+        """信息波周期流：150B，默认全部为 0x0A01~0x0A05 有效帧（各命令 10Hz）。
 
         关闭的命令位用等长随机字节占位：保持字节速率与官方一致，
         同时保留"关闭包位填随机字节"的接收压测能力。
@@ -507,7 +493,7 @@ class TxService:
                 st = self.cmds[cmd]
                 if not st.enabled:
                     # 帧长 = 载荷 + 帧头5 + cmd2 + CRC16 2
-                    stream += os.urandom(CMD_PAYLOAD_LEN[cmd] + 9)
+                    stream += os.urandom(CMD_PAYLOAD_LEN[cmd] + SERIAL_OVERHEAD)
                     continue
                 if self.auto_vary and st.auto_vary:
                     st.payload_hex = self._gen_payload(cmd).hex()
@@ -519,15 +505,12 @@ class TxService:
         return stream
 
     def _build_jammer_stream(self, builder: SerialFrameBuilder, cycle_index: int) -> bytes:
-        """干扰波周期流：135B（规则 1350B/s = 9 空口包），1 帧 0x0A06 + 随机填充。
-
-        密钥帧位置逐周期变化，覆盖不同 15 字节切片对齐情况。
-        """
+        """每周期 15B 密钥业务帧及 120B 随机数据，连续切片后可跨空口包。"""
         with self._lock:
             key = self.key
-        key_frame = builder.pack_key(key, self.season.key_pad_char)  # 恰好 15B = 1 个空口包载荷
+        key_frame = builder.pack_key(key, self.season.key_pad_char)
         total = self.season.jammer_bytes_per_cycle
-        offset = (cycle_index * 7) % AIR_PAYLOAD_LEN
+        offset = (cycle_index * 5) % AIR_PAYLOAD_LEN
         return os.urandom(offset) + key_frame + os.urandom(total - offset - len(key_frame))
 
     # ==================== 控制接口 ====================
@@ -569,10 +552,8 @@ class TxService:
             self._run_ids[wave] += 1
             run_id = self._run_ids[wave]
             self.backends[wave].reset_stream()
-            if not use_replay:
-                # 新一轮从零相位、零滤波历史起步：中断期间射频是静的，
-                # 若接着上一轮残留的相位发，开头会凭空多出一个相位跳变。
-                self._modulator(wave).reset()
+            self._loopback[wave] = LoopbackDecoder(self.season)
+            self._last_loopback[wave] = {}
 
         # 预热设备：首次 configure 要打开 USB 上下文并重算采样时钟，实测 3~4 秒。
         # 留在发射线程里做会一直占着服务锁，WebSocket 推送和所有 API 一起卡住，
@@ -648,8 +629,6 @@ class TxService:
             raise ValueError("阵营必须为 red / blue")
         with self._lock:
             self.team = team
-            self._replay_config_gen += 1
-            self._mods.clear()  # 阵营切换即换频点/带宽，调制器缓存失效
         self._log(f"阵营切换为 {team}")
 
     def set_auto_vary(self, enabled: bool) -> None:
@@ -785,8 +764,6 @@ class TxService:
         self._require_info_cmd(cmd_id)
         with self._lock:
             st = self.cmds[cmd_id]
-            if enabled is not None:
-                st.enabled = bool(enabled)
             if payload_hex is not None:
                 raw = bytes.fromhex(payload_hex)  # 非法 hex 抛 ValueError，由 API 层转 400
                 expected = CMD_PAYLOAD_LEN[cmd_id]
@@ -794,6 +771,8 @@ class TxService:
                     raise ValueError(f"{hex(cmd_id)} 载荷必须为 {expected} 字节")
                 st.payload_hex = raw.hex()
                 st.auto_vary = False  # 手动编辑后锁定该命令，否则会被自动变化覆盖
+            if enabled is not None:
+                st.enabled = bool(enabled)
 
     def randomize_command(self, cmd_id: int) -> None:
         self._require_info_cmd(cmd_id)
@@ -808,29 +787,18 @@ class TxService:
             raise ValueError(f"不支持的命令号 {hex(cmd_id)}，仅支持 0x0A01~0x0A05")
 
     def set_jammer(self, level: Optional[int] = None, key: Optional[str] = None) -> None:
-        # 仅切换等级时密钥留空，等价于"未提供密钥"：按规则重置为随机值，
-        # 不能把空串当密钥校验，否则等级切换会被"密钥必须为数字字母组合"误拦。
-        if isinstance(key, str) and not key.strip():
-            key = None
+        if level is not None and level not in (1, 2, 3):
+            raise ValueError("干扰等级必须为 1 / 2 / 3")
+        manual = normalize_key(key, self.season.key_pad_char) if key and key.strip() else None
         with self._lock:
-            if level is not None:
-                if level not in (1, 2, 3):
-                    raise ValueError("干扰等级必须为 1 / 2 / 3")
-                self.jammer_level = int(level)
-                self._mods.pop((self.team, "jammer"), None)  # 等级切换换频点/带宽
-                if key is None:
-                    # 规则：干扰波难度变化时密钥重置为随机值
-                    self.key = self._random_key().decode("ascii")
-            if key is not None:
-                raw = key.encode("ascii", errors="ignore").decode("ascii")
-                if len(raw) > self.season.key_len:
-                    raise ValueError(f"密钥最长 {self.season.key_len} 个 ASCII 字符")
-                if not raw.isalnum():
-                    raise ValueError("密钥必须为数字字母组合")
-                # 补位必须落在这里而不是帧层：否则界面显示用户输入的短串、
-                # 空口发出的却是补过位的 6 字节，两边对不上（规则要求恰好 6 位）。
-                self.key = raw.ljust(self.season.key_len, self.season.key_pad_char)
-        self._log(f"干扰参数：等级 {self.jammer_level}，密钥 {self.key}")
+            if level is not None and level != self.jammer_level:
+                self.jammer_level = level
+                self.key = self._random_key().decode("ascii")
+                self._manual_key = False
+            if manual is not None:
+                self.key = manual
+                self._manual_key = True
+            self._log(f"干扰参数：等级 {self.jammer_level}，密钥 {self.key}")
 
     def set_attenuation(self, wave: str, attenuation_db: float) -> None:
         limits = self.season.tx_limits
@@ -899,6 +867,8 @@ class TxService:
             # 受影响波源统一重建后端：解除绑定的回到虚拟 SDR，绑定真机的切到 Pluto
             for wave in affected:
                 self.backends[wave].close()
+                self._loopback.pop(wave, None)
+                self._last_loopback[wave] = {}
                 self.backends[wave] = self._make_backend(wave)
 
             model = self._model_for_uri_locked(uri)
@@ -915,7 +885,8 @@ class TxService:
             self.jammer_running = False
         for t in self._threads.values():
             t.join(timeout=2.0)
-        self._decode_pool.shutdown(wait=False, cancel_futures=True)
+        for pool in self._decode_pools.values():
+            pool.shutdown(wait=False, cancel_futures=True)
         for backend in self.backends.values():
             backend.close()
         self._replay.close()
@@ -929,6 +900,7 @@ class TxService:
                 {
                     "cmd_id": hex(cmd),
                     "name": CMD_NAMES[cmd],
+                    "payload_len": CMD_PAYLOAD_LEN[cmd],
                     "enabled": self.cmds[cmd].enabled,
                     "payload_hex": self.cmds[cmd].payload_hex,
                     # 全局开关与命令自身状态取"与"：全局关闭即全部冻结在该命令当前载荷，
@@ -947,6 +919,8 @@ class TxService:
                 "device_roles": {wave: self._role_snapshot_locked(wave) for wave in ("info", "jammer")},
                 "rules": self._rules_snapshot(),
                 "team": self.team,
+                "custom_test": self._manual_key or not self.auto_vary or any(
+                    not st.enabled or not st.auto_vary for st in self.cmds.values()),
                 "safety_confirmed": self.safety_confirmed,
                 "auto_vary": self.auto_vary,
                 "info_source": self.info_source,
@@ -978,7 +952,7 @@ class TxService:
     def _capacity_snapshot(self) -> dict:
         """核算信息波业务字节能否塞进一个空口周期。
 
-        空口包 27B 装 15B 载荷。按连续切片后的平均耗时核算，单周期余量可跨周期发送。
+        空口包 27B 装 21B 载荷。按连续切片后的平均耗时核算，单周期余量可跨周期发送。
         """
         mod = self.season.modulation
         payload_bytes = self.season.info_bytes_per_cycle
@@ -992,7 +966,7 @@ class TxService:
         if not ok:
             note = (f"信息波 {payload_bytes}B/{budget_s * 1000:.0f}ms 需 {required_bps:.0f} bps，"
                     f"当前码率 {mod.bit_rate_hz:.1f} bps（{air_seconds * 1000:.2f}ms/周期），"
-                    f"按空口耗时以 {1.0 / air_seconds:.2f} Hz 发送")
+                    "请核对采样率及空口配置")
         return {
             "payload_bytes": payload_bytes,
             "air_bytes": round(air_bytes, 1),
@@ -1005,29 +979,34 @@ class TxService:
         }
 
     def _rules_snapshot(self) -> dict:
-        """规则核对数据：表 5-23 全部波源参数 + 调制参数，供 Web 面板显示。"""
+        """频谱、波源卡片和当前等级均从同一份规则配置取值。"""
         mod = self.season.modulation
         profiles = []
-        for team in ("red", "blue"):
-            for wave in ("info", "jammer_1", "jammer_2", "jammer_3"):
-                p = self.season.profile(team, wave)
-                profiles.append({
-                    "label": WAVE_LABELS[(team, wave)],
-                    "team": team,
-                    "wave": wave,
-                    "freq_hz": p.freq_hz,
-                    "bandwidth_hz": p.bandwidth_hz,
-                    "power_dbm": p.power_dbm,
-                    # 调频灵敏度 = 2π·Δf/SampleRate（rad/sample），与规则表 5-23 一致
-                    "sensitivity": round(2 * math.pi * p.freq_deviation_hz / mod.SAMPLE_RATE_HZ, 4),
-                })
+        info = self.season.profile(self.team, "info")
+        for wave, label in WAVE_LABELS.items():
+            p = self.season.profile(self.team, wave)
+            delta = abs(info.freq_hz - p.freq_hz)
+            profiles.append({
+                "label": label,
+                "wave": wave,
+                "freq_hz": p.freq_hz,
+                "bandwidth_hz": p.bandwidth_hz,
+                "power_dbm": p.power_dbm,
+                "spacing_hz": delta,
+                "overlap_hz": max(0, (info.bandwidth_hz + p.bandwidth_hz) // 2 - delta),
+                "sensitivity": round(2 * math.pi * p.freq_deviation_hz / mod.SAMPLE_RATE_HZ, 4),
+            })
+        hz = self.season.cycles_per_sec
         return {
-            "source": "通信协议 V2.0.0 §1.6 · 规则手册 V2.2.0 表 5-23／附录 1",
-            "modulation": "2-GFSK · SPS=47 · BT=0.35 · 采样率 1MS/s · 无前导码/白化/FEC",
+            "source": "RMUC 2027 · 通信协议 V1.0.0 §1.5 · 规则手册 V1.1.0 附录 1",
+            "modulation": (f"2-GFSK · SPS={mod.SAMPLES_PER_SYMBOL} · BT={mod.GFSK_BT} · "
+                           f"{mod.SAMPLE_RATE_HZ / 1e6:g} MS/s · 无前导码/白化/FEC"),
             "access_code_info": self.season.access_code_info.hex().upper(),
             "access_code_interfere": self.season.access_code_interfere.hex().upper(),
-            "info_rate": "1400 B/s · 0x0A01~0x0A05 全有效数据 · 各命令 10Hz（140B/周期）",
-            "jammer_rate": "1350 B/s · 0x0A06 10Hz + 随机填充",
+            "air_header": self.season.air_header.hex().upper(),
+            "air_payload_len": self.season.air_payload_len,
+            "info_rate": f"{self.season.info_bytes_per_cycle * hz} B/s · 0x0A01～0x0A05 各 {hz} Hz",
+            "jammer_rate": f"{self.season.jammer_bytes_per_cycle * hz} B/s · 0x0A06 {hz} Hz + 随机填充",
             "capacity": self._capacity_snapshot(),
             "profiles": profiles,
         }

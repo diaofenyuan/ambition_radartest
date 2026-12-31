@@ -21,6 +21,7 @@ from radar_tx.device.pluto_tx import PlutoTx, _set_tx_gain, _tx_gain_attr
 from radar_tx.device.virtual_sdr import VirtualSdr
 from radar_tx.protocol.serial_frame import (
     CMD_FIELD_STATUS, CMD_INTERFERENCE_KEY, CMD_ROBOT_BUFF, CMD_ROBOT_POSITION,
+    CMD_ROBOT_HP, CMD_ROBOT_AMMO,
     SerialFrameBuilder, SerialFrameDecoder,
 )
 from radar_tx.scheduler.tx_service import TxService
@@ -68,31 +69,75 @@ def test_auto_vary_master_switch_and_manual_lock(service):
     assert sum(flags().values()) == len(flags()) - 1
 
 
-def test_info_stream_keeps_140_bytes_without_auto_vary(service):
+def test_info_stream_keeps_150_bytes_without_auto_vary(service):
     # 开启发射前就关掉自动变化时，命令从未生成过载荷；
-    # 若不补齐就会发出 data_length=0 的畸形帧，且周期字节数不再是 140
+    # 若不补齐就会发出 data_length=0 的畸形帧，且周期字节数不再是 150
     service.set_auto_vary(False)
     stream = service._build_info_stream(SerialFrameBuilder())
-    assert len(stream) == 140
+    assert len(stream) == 150
 
 
-def test_buff_tail_fields_are_legal_enums(service):
-    # 表 1-48：尾部 6B 是枚举而不是自由数据——哨兵姿态 1~6、各机器人主要状态 0~3。
-    # 早先这里填 os.urandom(6)，约 97% 的帧会带上不存在的姿态值。
-    for _ in range(200):
+def test_reserved_slots_and_buff_tail(service):
+    for _ in range(100):
+        pos = service._gen_payload(CMD_ROBOT_POSITION)
+        hp = service._gen_payload(CMD_ROBOT_HP)
+        ammo = service._gen_payload(CMD_ROBOT_AMMO)
+        assert pos[4:8] == pos[16:20] == bytes(4)
+        assert hp[2:4] == hp[8:10] == ammo[6:8] == bytes(2)
         payload = service._gen_payload(CMD_ROBOT_BUFF)
-        assert len(payload) == 41
-        assert 1 <= payload[35] <= 6, f"哨兵姿态越界：{payload[35]}"
-        assert all(0 <= v <= 3 for v in payload[36:]), f"状态枚举越界：{payload[36:].hex()}"
+        assert len(payload) == 47
+        assert payload[7:14] == bytes(7) and payload[37] == 0
+        assert 1 <= payload[35] <= 6
+        assert all(0 <= v <= 3 for v in payload[36:41])
+        x, y, radius = struct.unpack_from("<HHH", payload, 41)
+        assert (x == y == radius == 0) or (radius > 0 and x >= radius and y >= radius)
 
 
-def test_field_status_flags_respect_bitfield_ranges(service):
-    # 表 1-47：中央高地与前哨站都是 0/1/2 的三值枚举，随机取 0~7 会造出非法的 3
-    for _ in range(200):
-        flags = struct.unpack_from("<I", service._gen_payload(CMD_FIELD_STATUS), 4)[0]
-        assert (flags >> 1) & 0x3 <= 2, "中央高地占位值越界"
-        assert (flags >> 6) & 0x3 <= 2, "前哨站占位值越界"
-        assert flags >> 16 == 0, "表 1-47 只定义到 bit15"
+@pytest.mark.parametrize("team, own_base_bit", [("red", 26), ("blue", 28)])
+def test_field_status_flags_respect_bitfield_ranges(service, team, own_base_bit):
+    service.set_team(team)
+    for _ in range(100):
+        coins, total, flags, terrain = struct.unpack("<HHII", service._gen_payload(CMD_FIELD_STATUS))
+        assert coins <= total
+        assert flags >> 24 == terrain >> 30 == 0
+        assert ((terrain >> own_base_bit) & 3) in (1, 2)
+        for i in (0, 1):
+            lost = ((terrain >> (22 + 2 * i)) & 3) == 2
+            assert (((flags >> (14 + 2 * i)) & 3) == 3) == lost
+            assert (((flags >> (1 + 3 * i)) & 7) == 4) == lost
+        for ctr, at in ((22, 18), (24, 21), (26, 7), (28, 10)):
+            control, active = (terrain >> ctr) & 3, (flags >> at) & 7
+            assert control <= 2 and active <= 4
+            assert (active == 4) == (control == 2)
+
+
+def test_shared_frequencies_and_level_reset(service, monkeypatch):
+    snap = service.snapshot()
+    assert snap["season"] == 2027 and not snap["custom_test"]
+    assert [p["overlap_hz"] for p in snap["rules"]["profiles"][1:]] == [40000, 240000, 440000]
+    service.set_team("blue")
+    assert service.snapshot()["rules"] == snap["rules"]
+    service.set_jammer(key="ab12CD")
+    assert service.snapshot()["custom_test"]
+    monkeypatch.setattr(service, "_random_key", lambda: b"NEXT02")
+    service.set_jammer(level=1)
+    assert service.key == "ab12CD"
+    service.set_jammer(level=2)
+    assert service.key == "NEXT02" and not service.snapshot()["custom_test"]
+    with pytest.raises(ValueError):
+        service.set_jammer(level=3, key="A中B")
+    assert service.jammer_level == 2 and service.key == "NEXT02"
+
+
+@pytest.mark.parametrize("cmd, length, old", [(CMD_FIELD_STATUS, 12, 8), (CMD_ROBOT_BUFF, 47, 41)])
+def test_new_payload_sizes_and_disabled_slots(service, cmd, length, old):
+    with pytest.raises(ValueError):
+        service.set_command(cmd, payload_hex="00" * old)
+    service.set_command(cmd, payload_hex="00" * length)
+    stream = service._build_info_stream(SerialFrameBuilder())
+    assert next(f.payload for f in SerialFrameDecoder().feed(stream) if f.cmd_id == cmd) == bytes(length)
+    service.set_command(cmd, enabled=False)
+    assert len(service._build_info_stream(SerialFrameBuilder())) == 150
 
 
 def test_short_key_pads_ui_and_wire_consistently(service):
@@ -252,8 +297,7 @@ def test_device_role_switch_rejected_while_running():
 
 
 def test_pluto_tx_keeps_fixed_buffer_length_across_cycles():
-    # 信息波周期长度会在 9 包(91368)与 10 包(101520)之间变化；
-    # 非循环 TX 缓冲长度不可变，必须跨周期保留余量并按固定块推送。
+    # 独立调用传入非整块时仍须兼容定长缓冲。
     class FakeSdr:
         def __init__(self):
             self.lengths = []

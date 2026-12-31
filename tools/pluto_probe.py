@@ -119,7 +119,10 @@ def _run(sdr, block_source, seconds: float, destroy) -> None:
     except Exception as exc:
         print(f"\n[FAIL] 推流中断：{exc}")
     finally:
-        destroy()
+        try:
+            _set_tx_gain(sdr, 89)
+        finally:
+            destroy()
         print()
 
 
@@ -140,22 +143,18 @@ def cmd_tone(args) -> None:
 
 def cmd_gfsk(args) -> None:
     from radar_tx.config import load_season_config
-    from radar_tx.protocol.air_frame import AirStreamChunker
-    from radar_tx.protocol.serial_frame import SerialFrameBuilder
-    from radar_tx.waveform.gfsk import GfskModulator
+    from radar_tx.protocol.serial_frame import CMD_PAYLOAD_LEN, CMD_ROBOT_BUFF, SerialFrameBuilder
+    from radar_tx.waveform.stream import AirWaveStream
 
     season = load_season_config()
     profile = season.profile(args.team, args.wave)
     builder = SerialFrameBuilder()
-    chunker = AirStreamChunker(
-        season.access_code_info if args.wave == "info" else season.access_code_interfere)
-    modulator = GfskModulator(season.modulation, profile)
+    signal = AirWaveStream(season, args.wave)
+    rng = np.random.default_rng()
 
     sdr = _open(args.uri, args.tx_channel)
     sdr.sample_rate = int(season.modulation.SAMPLE_RATE_HZ)
     sdr.tx_lo = int(profile.freq_hz)
-    # 模拟滤波带宽贴着信号带宽设会被严重削顶：jammer_3 的 250 kHz 实测比
-    # 540 kHz 低 21 dB，波形根本出不去。默认走驱动层的统一策略，--rf-bw 可覆盖。
     sdr.tx_rf_bandwidth = (int(args.rf_bw) if args.rf_bw else
                            tx_rf_bandwidth(profile.bandwidth_hz,
                                            season.modulation.SAMPLE_RATE_HZ))
@@ -163,34 +162,24 @@ def cmd_gfsk(args) -> None:
     _report(sdr, f"已下发（{args.team}/{args.wave}，Δf={profile.freq_deviation_hz:.0f} Hz）")
     print(f"  → 频谱仪应看到约 {profile.bandwidth_hz / 1e3:.0f} kHz 宽的 2-GFSK 谱")
 
-    cycle_samples = season.modulation.SAMPLE_RATE_HZ // season.cycles_per_sec
-    state = {"pending": np.zeros(0, dtype=np.complex64)}
-
     def next_block() -> np.ndarray:
         if args.wave == "info":
+            # 模拟开局双方各自控制两块阵地。接收方本侧的阵地对对方不可见。
+            side = 0 if args.team == "red" else 1
+            flags = ((4 << (1 + 3 * side)) | (4 << (7 + 3 * side))
+                     | (3 << (14 + 2 * side)) | (4 << (18 + 3 * side)))
+            terrain = (2 << (22 + 2 * side)) | (2 << (26 + 2 * side))
+            buff = bytearray(CMD_PAYLOAD_LEN[CMD_ROBOT_BUFF])
+            buff[35] = 3
             stream = (builder.pack_position([500] * 12)
-                      + builder.pack_hp([300, 200, 150, 150, 0, 400])
-                      + builder.pack_buff(bytes(41)))
+                      + builder.pack_hp([300, 0, 150, 150, 0, 400])
+                      + builder.pack_ammo([20, 100, 100, 0, 200])
+                      + builder.pack_field_status(100, 2000, flags, terrain)
+                      + builder.pack_buff(buff))
         else:
-            # 干扰波规则速率 1350 B/s = 135 B/周期。密钥帧只有 15 B，只喂它会让
-            # 切片器每 2~3 个周期才凑出 1 个空口包，占空比掉到真实值的 1/9，
-            # 接收端 200 ms 窗口里几乎全是静默——现象和"射频没通"一模一样。
-            # 按规则用随机填充补齐到 135 B，才是真实波形密度。
             key = builder.pack_key("AB12CD")
-            fill = np.random.default_rng(2026).integers(
-                0, 256, season.jammer_bytes_per_cycle - len(key), dtype=np.uint8)
-            stream = key + fill.tobytes()
-        packets = chunker.feed(stream)
-        iq = (modulator.modulate_stream(b"".join(packets))
-              if packets else np.zeros(0, np.complex64))
-        if len(iq) < cycle_samples:
-            iq = np.pad(iq, (0, cycle_samples - len(iq)))
-        data = np.concatenate((state["pending"], iq)) if state["pending"].size else iq
-        take = min(len(data), BLOCK)
-        block = np.zeros(BLOCK, dtype=np.complex64)
-        block[:take] = data[:take]
-        state["pending"] = data[take:].copy()
-        return block
+            stream = key + rng.bytes(season.jammer_bytes_per_cycle - len(key))
+        return signal.build(stream)
 
     _run(sdr, next_block, args.seconds, lambda: sdr.tx_destroy_buffer())
 
@@ -221,8 +210,7 @@ def main() -> None:
     gfsk.add_argument("--wave", default="info",
                       choices=["info", "jammer_1", "jammer_2", "jammer_3"])
     gfsk.add_argument("--rf-bw", type=float, default=0,
-                      help="覆盖 TX 模拟滤波带宽 Hz；留空=信号带宽。"
-                           "窄带波形（如 jammer_3 的 250k）留空会被削掉约 21 dB")
+                      help="覆盖 TX 模拟滤波带宽 Hz，留空使用赛季配置")
     gfsk.set_defaults(func=cmd_gfsk)
 
     args = p.parse_args()

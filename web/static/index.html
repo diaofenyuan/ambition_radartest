@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>雷达无线电自测模拟发射系统</title>
+<title>RMUC 2027 雷达无线电模拟发射系统</title>
 <style>
   :root {
     --bg: #10141a; --panel: #1a2028; --panel2: #212a34; --line: #2c3742;
@@ -13,7 +13,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font-family: "Microsoft YaHei", "Segoe UI", sans-serif; font-size: 13px; }
-  header { display: flex; align-items: center; gap: 12px; padding: 10px 18px;
+  header { display: flex; align-items: center; gap: 8px; padding: 10px 18px;
            background: var(--panel); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
   h1 { font-size: 16px; margin: 0 6px 0 0; font-weight: 600; }
   .badge { padding: 3px 10px; border-radius: 10px; background: var(--panel2);
@@ -48,7 +48,7 @@
   .dot.err { background: var(--danger); box-shadow: 0 0 6px var(--danger); }
   .cmd { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
          padding: 8px 10px; margin: 8px 0; }
-  .cmd .title { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+  .cmd .title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 6px; }
   .cmd code { color: var(--warn); }
   .logbox { height: 240px; overflow-y: auto; background: #0c1015; border: 1px solid var(--line);
             border-radius: 8px; padding: 8px; font-family: Consolas, monospace; font-size: 12px; }
@@ -78,7 +78,20 @@
   .dev select { width: 100%; }
   .empty { color: var(--muted); font-size: 12px; padding: 6px 0; }
   .hidden { display: none !important; }
-  #cmdList { max-height: 360px; overflow-y: auto; padding-right: 4px; }
+  .cmd .row { flex-wrap: nowrap; margin-bottom: 0; }
+  .cmd input.hex { flex: 1; min-width: 0; }
+  .cmd .tag { margin-left: auto; }
+  .kv > span:first-child { flex-shrink: 0; }
+  #infoLoopback, #jamLoopback { line-height: 1.6; }
+  #muteBtn { margin-left: auto; }
+  @media (max-width: 1060px) {
+    main { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    main > section:last-child { grid-column: 1 / -1; }
+  }
+  @media (max-width: 740px) {
+    main { grid-template-columns: minmax(0, 1fr); }
+    .kv { flex-wrap: wrap; }
+  }
 
   /* 信息波信号源切换与实录回放 */
   .seg { display: inline-flex; background: #0d1218; border: 1px solid var(--line);
@@ -255,16 +268,16 @@
 </head>
 <body>
 <header>
-  <h1>雷达无线电自测模拟发射系统</h1>
+  <h1>RMUC 2027 雷达发射模拟器</h1>
   <span class="badge" id="modeBadge">模式 --</span>
   <span class="badge" id="srcBadge">生效波源 --</span>
   <span class="badge" id="ruleBadge">规则核对 --</span>
   <span class="badge" id="linkBadge">链路 --</span>
   <select id="teamSel">
-    <option value="red">红方</option>
-    <option value="blue">蓝方</option>
+    <option value="red">红方基座 · 蓝方数据</option>
+    <option value="blue">蓝方基座 · 红方数据</option>
   </select>
-  <label class="chk"><input type="checkbox" id="safetyChk"> 射频安全确认（勾选后才允许发射）</label>
+  <label class="chk" title="勾选后才允许发射"><input type="checkbox" id="safetyChk"> 射频安全确认</label>
   <label class="chk"><input type="checkbox" id="autoVaryChk" checked> 数据自动变化</label>
   <div class="spacer"></div>
   <button class="danger" id="muteBtn">全局静音 MUTE</button>
@@ -282,7 +295,7 @@
         </div>
       </h2>
       <div class="kv"><span>发射设备</span><span id="infoDev">--</span></div>
-      <div class="kv"><span>频点 / 带宽 / 规则功率</span><span id="infoRf">--</span></div>
+      <div class="kv"><span>频点 / 带宽 / 标称功率</span><span id="infoRf">--</span></div>
       <div class="kv"><span>发射衰减</span>
         <span><input type="range" id="infoAtt" min="0" max="89" value="40">
         <input type="number" class="attnum" id="infoAttVal" min="0" max="89" step="1"
@@ -297,6 +310,7 @@
     <div class="card" id="infoCmdCard">
       <h2>信息波业务命令（0x0A01 ~ 0x0A05）</h2>
       <div id="cmdList"></div>
+      <div class="foot">输入十六进制载荷后失焦锁定。装甲加固圆心与半径以 mm 为单位，半径为 0 表示暂无情报。</div>
     </div>
 
     <!-- 实录模式：浏览器拖拽/选择上传与回放控制 -->
@@ -341,7 +355,7 @@
         <label class="chk"><input type="checkbox" id="replayLoopChk" checked> 循环播放</label>
         <label class="chk" title="按 99.5% 分位幅度自动归一化到 ±0.85 并保相限幅，避免 Pluto DAC 溢出"><input type="checkbox" id="replayNormChk" checked> 自动归一化</label>
         <label class="chk" title="去除每块 IQ 直流均值，抑制中心直流尖峰与本振泄漏"><input type="checkbox" id="replayDcChk" checked> 去直流(DC)</label>
-        <label class="chk" title="若配套 JSON 含录制频点/带宽则按实录发射，关闭则使用当前阵营规则频点"><input type="checkbox" id="replayUseRfChk" checked> 跟随实录频点</label>
+        <label class="chk" title="若配套 JSON 含录制频点/带宽则按实录发射，关闭则使用2027 规则频点"><input type="checkbox" id="replayUseRfChk" checked> 跟随实录频点</label>
       </div>
 
       <div class="seg-list hidden" id="replaySegBox"></div>
@@ -373,7 +387,7 @@
       <h2><span class="dot" id="jamDot"></span>干扰波发射
         <span class="tag" id="jamRunTag">已停止</span></h2>
       <div class="kv"><span>发射设备</span><span id="jamDev">--</span></div>
-      <div class="kv"><span>频点 / 带宽 / 规则功率</span><span id="jamRf">--</span></div>
+      <div class="kv"><span>频点 / 带宽 / 标称功率</span><span id="jamRf">--</span></div>
       <div class="kv"><span>发射衰减</span>
         <span><input type="range" id="jamAtt" min="0" max="89" value="40">
         <input type="number" class="attnum" id="jamAttVal" min="0" max="89" step="1"
@@ -386,24 +400,27 @@
             <option value="3">三级</option>
           </select>
         </label>
-        <label>密钥（6 位 ASCII）
+        <span>频差 / 名义重叠</span><b id="jamOverlap">--</b>
+      </div>
+      <div class="row">
+        <label>密钥
           <input type="text" id="keyInput" maxlength="6" style="width:90px">
         </label>
         <button id="keyRandBtn">随机</button>
-        <button class="primary" id="jamApplyBtn">应用切换</button>
+        <button class="primary" id="jamApplyBtn">应用密钥</button>
       </div>
       <div class="row">
         <button class="primary" id="jamStartBtn">开始发射</button>
         <button id="jamStopBtn">停止</button>
       </div>
-      <div class="foot">干扰等级选中即时生效；修改密钥后点「应用切换」提交。均支持发射中热切换，无需停发。</div>
+      <div class="foot">等级变化会随机重置密钥。手动指定时可输入 1～6 位 ASCII 字母或数字，短串右侧补 0。</div>
     </div>
     <div class="card">
       <h2>自检说明</h2>
       <div class="foot">
         · 未分配真机的波源使用虚拟 SDR，每周期波形经内部回环解码自检。<br>
         · 在右栏「Pluto 设备」中把扫描到的板子设为信息波或干扰波，该波源即切换到真机。<br>
-        &nbsp;&nbsp;真机默认大衰减 + 假负载/短天线起步，功率按规则标称值另行校准。<br>
+        &nbsp;&nbsp;真机测试请接假负载或使用屏蔽箱。硬件衰减与标称功率需分别校准。<br>
         · 发射中可随时编辑业务数据、开关命令包，关闭的包位由随机字节填充。
       </div>
     </div>
@@ -578,16 +595,16 @@
   </div>
 </section>
 
-<!-- 无线电规则核对带：射频参数对齐规则手册 V2.2.0 表 5-23，业务帧对齐通信协议 V2.0.0 §1.6 -->
+<!-- 规则参数、频谱标线与波源卡片均取自服务端。 -->
 <section class="rulesband">
   <div class="card">
-    <h2>无线电规则核对 <span class="tag" id="rulesSrcTag">规则手册 V2.2.0</span></h2>
+    <h2>无线电规则核对 <span class="tag" id="rulesSrcTag">规则手册 V1.1.0</span></h2>
     <div class="meta" id="rulesMeta"></div>
     <div class="wavegrid" id="waveGrid"></div>
   </div>
 </section>
 
-<div class="foot">雷达无线电自测模拟发射系统 · 规则参数见 config/rf_profiles_2026.yaml · 测试环境请接假负载或短天线</div>
+<div class="foot">RMUC 2027 雷达无线电模拟发射系统 · 规则参数见 config/rf_profiles_2027.yaml · 功率为规则标称值，频谱显示基带 dBFS</div>
 
 <script>
 const $ = (id) => document.getElementById(id);
@@ -623,8 +640,10 @@ function fmtLoopback(lb) {
   if (lb.skipped) return '<span class="tag">' + esc(lb.note || "实录透传") + '</span>';
   if (lb.ok === undefined) return "--";
   if (!lb.ok) return '<span class="tag err">失败: ' + esc(lb.error || "") + '</span>';
-  return '<span class="tag ok">OK</span> 空口包 ' + lb.air_payloads + " / 帧 " + lb.frames +
-         ' <span class="tag">' + esc((lb.cmd_ids || []).join(" ")) + '</span>';
+  const rates = Object.entries(lb.cmd_rates_hz || {})
+    .map(([cmd, hz]) => `${cmd} ${hz.toFixed(2)} Hz`).join(" · ");
+  return `<span class="tag ok">OK</span> 本块 ${lb.air_payloads} 包 / ${lb.frames} 帧` +
+         `<br>累计 ${lb.total_packets} 包 / ${lb.total_frames} 帧<br><small>${esc(rates)}</small>`;
 }
 
 async function api(path, method = "GET", body = null) {
@@ -658,7 +677,7 @@ function buildCommands(cmds) {
     div.innerHTML = `
       <div class="title">
         <label class="chk"><input type="checkbox" data-act="enable"></label>
-        <code>${esc(c.cmd_id)}</code> <span>${esc(c.name)}</span>
+        <code>0x${Number(c.cmd_id).toString(16).toUpperCase().padStart(4, "0")}</code> <span>${esc(c.name)} · ${c.payload_len} B</span>
         <span class="tag" data-role="mode"></span>
       </div>
       <div class="row">
@@ -668,6 +687,8 @@ function buildCommands(cmds) {
     const en = div.querySelector("[data-act=enable]");
     const py = div.querySelector("[data-act=payload]");
     const rnd = div.querySelector("[data-act=random]");
+    py.placeholder = `输入 ${c.payload_len * 2} 位十六进制数`;
+    py.title = py.placeholder;
     en.onchange = () => api(`/api/command/${c.cmd_id}`, "POST", { enabled: en.checked });
     rnd.onclick = () => api(`/api/command/${c.cmd_id}/random`, "POST");
     py.onchange = () => api(`/api/command/${c.cmd_id}`, "POST", { payload_hex: py.value.trim() });
@@ -759,6 +780,7 @@ function buildRules(rules) {
     `<span>调制 <b>${esc(rules.modulation)}</b></span>` +
     `<span>信息波 Access Code <code>${esc(rules.access_code_info)}</code></span>` +
     `<span>干扰波 Access Code <code>${esc(rules.access_code_interfere)}</code></span>` +
+    `<span>长度字段 <code>${esc(rules.air_header)}</code> · 载荷 <b>${rules.air_payload_len} B</b></span>` +
     `<span>信息波速率 <b>${esc(rules.info_rate)}</b></span>` +
     `<span>干扰波速率 <b>${esc(rules.jammer_rate)}</b></span>` +
     (rules.capacity && !rules.capacity.ok
@@ -768,7 +790,6 @@ function buildRules(rules) {
   for (const p of rules.profiles) {
     const d = document.createElement("div");
     d.className = "src";
-    d.dataset.team = p.team;
     d.dataset.wave = p.wave;
     d.innerHTML = `
       <div class="name"><span>${esc(p.label)}</span><span class="on">生效中</span></div>
@@ -783,19 +804,21 @@ function highlightRules(s) {
   // "生效"以实际发射状态为准：卡片静态构建，只有正在发射的波源才挂高亮+“生效中”。
   // 若仅按阵营/等级高亮，停止信息波后下方卡片仍显示"生效中"，与"已停止"自相矛盾。
   const active = new Set();
-  if (s.info.running) active.add(`${s.team}|info`);
-  if (s.jammer.running) active.add(`${s.team}|jammer_${s.jammer.level}`);
+  if (s.info.running && s.info_source !== "replay") active.add("info");
+  if (s.jammer.running) active.add(`jammer_${s.jammer.level}`);
   for (const el of $("waveGrid").children) {
-    el.classList.toggle("active", active.has(`${el.dataset.team}|${el.dataset.wave}`));
+    el.classList.toggle("active", active.has(el.dataset.wave));
   }
 }
 
-// ---- 规则一致性核对：当前发射参数必须与表 5-23 对应波源完全一致 ----
+// 只核对配置参数，不能把标称值当作射频实测功率。
 function checkCompliance(s) {
   const want = {
-    info: s.rules.profiles.find(p => p.team === s.team && p.wave === "info"),
-    jammer: s.rules.profiles.find(p => p.team === s.team && p.wave === `jammer_${s.jammer.level}`),
+    info: s.rules.profiles.find(p => p.wave === "info"),
+    jammer: s.rules.profiles.find(p => p.wave === `jammer_${s.jammer.level}`),
   };
+  $("jamOverlap").textContent = want.jammer
+    ? `${fmtBw(want.jammer.spacing_hz)} / ${fmtBw(want.jammer.overlap_hz)}` : "--";
   const bad = [];
   const cmp = (name, cur, ref) => {
     if (!ref) { bad.push(name); return; }
@@ -809,17 +832,13 @@ function checkCompliance(s) {
 }
 
 // ==================== 双路频谱与瀑布图（参考 rm_radarmaster） ====================
-const COMP_RANGE = { startHz: 431_500_000, endHz: 435_500_000 };
-const RULE_FREQS = [
-  { label: "红方信息波", channel: "info", side: "red", frequencyHz: 433_200_000, bandwidthHz: 540_000 },
-  { label: "蓝方信息波", channel: "info", side: "blue", frequencyHz: 433_920_000, bandwidthHz: 540_000 },
-  { label: "红方一级干扰波", channel: "jam", side: "red", frequencyHz: 432_200_000, bandwidthHz: 940_000 },
-  { label: "红方二级干扰波", channel: "jam", side: "red", frequencyHz: 432_500_000, bandwidthHz: 860_000 },
-  { label: "红方三级干扰波", channel: "jam", side: "red", frequencyHz: 432_800_000, bandwidthHz: 250_000 },
-  { label: "蓝方一级干扰波", channel: "jam", side: "blue", frequencyHz: 434_920_000, bandwidthHz: 940_000 },
-  { label: "蓝方二级干扰波", channel: "jam", side: "blue", frequencyHz: 434_620_000, bandwidthHz: 860_000 },
-  { label: "蓝方三级干扰波", channel: "jam", side: "blue", frequencyHz: 434_320_000, bandwidthHz: 250_000 },
-];
+function ruleRange() {
+  const profiles = state.rules.profiles;
+  return {
+    startHz: Math.min(...profiles.map(p => p.freq_hz - p.bandwidth_hz / 2)),
+    endHz: Math.max(...profiles.map(p => p.freq_hz + p.bandwidth_hz / 2)),
+  };
+}
 const MAX_WF_ROWS = 48;
 const wfStore = {
   info: { seq: 0, key: "", rows: [], emaMin: null, emaMax: null },
@@ -946,7 +965,7 @@ function drawWaterfall(wave, ch, opts) {
 
   renderFreqTicks(
     $(opts.ticksId),
-    range || COMP_RANGE,
+    range || ruleRange(),
     4,
     centerHz,
     range ? 2 : 1,
@@ -1062,10 +1081,10 @@ function renderWaveforms(s) {
   updateSummary("wfJam", s.jammer, chJam, "模拟");
 
   // 双路频谱对比 SVG
-  const ranges = [specRange(chInfo), specRange(chJam)].filter(Boolean);
+  const ranges = [ruleRange(), specRange(chInfo), specRange(chJam)].filter(Boolean);
   const range = {
-    startHz: Math.floor(Math.min(COMP_RANGE.startHz, ...ranges.map(r => r.startHz)) / 500_000) * 500_000,
-    endHz: Math.ceil(Math.max(COMP_RANGE.endHz, ...ranges.map(r => r.endHz)) / 500_000) * 500_000,
+    startHz: Math.floor(Math.min(...ranges.map(r => r.startHz)) / 500_000) * 500_000,
+    endHz: Math.ceil(Math.max(...ranges.map(r => r.endHz)) / 500_000) * 500_000,
   };
   const xPos = (f) => freqPos(f, range) * 900;
 
@@ -1083,7 +1102,10 @@ function renderWaveforms(s) {
     }).join("");
     $("specGrid").innerHTML = hLines + vLines;
 
-    const visibleRules = RULE_FREQS.filter(r => r.frequencyHz >= range.startHz && r.frequencyHz <= range.endHz);
+    const visibleRules = s.rules.profiles.map(p => ({
+      label: p.label, frequencyHz: p.freq_hz, bandwidthHz: p.bandwidth_hz,
+      channel: p.wave === "info" ? "info" : "jam",
+    }));
     $("specRuleLines").innerHTML = visibleRules.map(r => {
       const x = xPos(r.frequencyHz).toFixed(2);
       return `<line class="rule-line ${r.channel}" x1="${x}" x2="${x}" y1="28" y2="196" />`;
@@ -1313,7 +1335,7 @@ function renderReplayPanel(s) {
   $("replayCompBtn").disabled = !loaded || s.info.running || replayUploading;
   $("replayUnloadBtn").disabled = !loaded || s.info.running || replayUploading;
 
-  $("replayName").textContent = loaded ? `${rp.filename}（${fmtSize(rp.size_bytes)}）` : "未加载";
+  $("replayName").textContent = loaded ? `${rp.filename}（${fmtSize(rp.size_bytes)}） · ${rp.recording_season || "未知"} 赛季实录` : "未加载";
   $("replayCompanion").textContent = loaded
     ? (rp.companion_name
       ? `${rp.companion_name} · ${rp.segment_count} 段${rp.detected_side ? ` · ${rp.detected_side === "red" ? "红方" : "蓝方"}` : ""}`
@@ -1380,7 +1402,7 @@ function render(s) {
     $("jamAtt").value = s.jammer.attenuation_db;
     if (s.rules) buildRules(s.rules);
   }
-  // 等级/密钥控件只在"首次渲染"和"应用切换"成功后同步。
+  // 等级/密钥控件只在首次渲染和请求成功后同步。
   // 切勿每次推送(0.5s)都回写服务端值：用户在下拉框选中新等级后会被立刻改回原值，
   // 表现为"干扰等级无法切换"。
 
@@ -1389,7 +1411,8 @@ function render(s) {
   if (!attPending.info && !attEditing.info) $("infoAttVal").value = s.info.attenuation_db;
   if (!attPending.jammer && !attEditing.jammer) $("jamAttVal").value = s.jammer.attenuation_db;
 
-  $("infoRf").textContent = `${fmtFreq(s.info.freq_hz)} / ${fmtBw(s.info.bandwidth_hz)} / ${fmtDbm(s.info.power_dbm)}`;
+  const infoPower = s.info_source === "replay" ? "实录" : fmtDbm(s.info.power_dbm);
+  $("infoRf").textContent = `${fmtFreq(s.info.freq_hz)} / ${fmtBw(s.info.bandwidth_hz)} / ${infoPower}`;
   $("jamRf").textContent = `${fmtFreq(s.jammer.freq_hz)} / ${fmtBw(s.jammer.bandwidth_hz)} / ${fmtDbm(s.jammer.power_dbm)}`;
 
   $("infoDot").className = "dot" + (s.info.running ? " on" : "");
@@ -1417,10 +1440,11 @@ function render(s) {
   $("srcBadge").textContent = `生效波源 ${onAir.length ? onAir.join(" + ") : "无（未发射）"}`;
   $("srcBadge").className = "badge " + (s.team === "red" ? "red" : "blue");
   const bad = checkCompliance(s);
+  const replay = s.info_source === "replay";
   $("ruleBadge").textContent = bad.length
-    ? "规则核对 偏差: " + bad.join("、")
-    : (s.info_source === "replay" ? "规则核对 实录模式" : "规则核对 通过（表 5-23）");
-  $("ruleBadge").className = "badge " + (bad.length ? "warn" : "ok");
+    ? "参数偏差 " + bad.join("、")
+    : replay ? "实录透传 · 不核对协议" : s.custom_test ? "自定义测试" : "2027 标准模拟";
+  $("ruleBadge").className = "badge " + (bad.length || replay || s.custom_test ? "warn" : "ok");
 
   if (s.rules) highlightRules(s);
   renderReplayPanel(s);
@@ -1713,27 +1737,30 @@ $("replayAdvResetBtn").onclick = async () => {
   $("replayFreqInput").value = "";
   $("replayBwInput").value = "";
 };
-// 提交干扰等级 + 密钥。"应用切换"按钮与等级下拉框共用：
-// 下拉框选中即生效，否则用户选完等级不点按钮时，卡片频点、生效波源、
-// 底部规则高亮都停留在旧等级，看起来像"选了没反应"。
-async function applyJammer() {
-  const key = $("keyInput").value.trim();
-  const body = { level: parseInt($("levelSel").value) };
-  // 密钥留空时只切换等级，由服务端按规则重置随机密钥；
-  // 不能把空串当密钥提交，否则会被"密钥必须为数字字母组合"校验拦下
-  if (key) body.key = key;
-  await api("/api/jammer/params", "POST", body);
-  const res = await fetch("/api/state");  // 密钥可能被服务端重置，应用后回写一次与后端保持一致
-  if (res.ok) $("keyInput").value = (await res.json()).key;
+// 切换等级时不回传输入框中的旧值，服务端按规则生成新密钥。
+async function applyJammer(body) {
+  const level = $("levelSel");
+  level.disabled = $("jamApplyBtn").disabled = $("keyRandBtn").disabled = true;
+  try {
+    await api("/api/jammer/params", "POST", body);
+    const res = await fetch("/api/state");
+    if (res.ok) {
+      const current = await res.json();
+      $("keyInput").value = current.key;
+      level.value = String(current.jammer.level);
+    }
+  } finally {
+    level.disabled = $("jamApplyBtn").disabled = $("keyRandBtn").disabled = false;
+  }
 }
-$("jamApplyBtn").onclick = applyJammer;
-$("levelSel").onchange = applyJammer;
+$("jamApplyBtn").onclick = () => applyJammer({ key: $("keyInput").value.trim() });
+$("levelSel").onchange = () => applyJammer({ level: Number($("levelSel").value) });
 $("keyRandBtn").onclick = () => {
   const chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
   let k = "";
   for (let i = 0; i < 6; i++) k += chars[Math.floor(Math.random() * chars.length)];
   $("keyInput").value = k;
-  api("/api/jammer/params", "POST", { key: k });
+  applyJammer({ key: k });
 };
 // 规则要求密钥为 6 位数字字母组合：就地过滤非法字符，避免非法密钥把
 // 等级切换一起带崩（服务端会以"密钥必须为数字字母组合"拒绝整个请求）

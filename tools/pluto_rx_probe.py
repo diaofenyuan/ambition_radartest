@@ -55,7 +55,7 @@ def _open(uri: str):
 def count_access_hits(bits: np.ndarray, code_bits: np.ndarray, max_bit_errors: int = 2) -> int:
     """统计比特流里 Access Code 的命中次数，逐位滑窗、不假设帧网格。
 
-    发射端每周期补零、跨周期切片，帧边界会落在任意比特位置上。按 216 bit
+    发射端插入空闲符号并跨周期切片，帧边界会落在任意比特位置上。按 216 bit
     固定网格搜索时，只有"采集起点恰好对齐"的 1/216 情况能命中，其余时候
     明明收到信号也会得到 detects=0，整段样本被丢弃。
     """

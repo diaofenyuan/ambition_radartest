@@ -4,9 +4,8 @@
 要点：
 - 双板必须分子网（ip:192.168.2.1 / ip:192.168.3.1），URI 用稳定的 ip: 形式；
 - TX 硬件增益以负值表示衰减，属性名随 pyadi 版本变化（见 _set_tx_gain）；
-- Pluto 的非循环 TX 缓冲建立后长度不可变，而信息波每 3 个周期会出现一次
-  10 包超长周期；因此后端必须按固定块推送并跨周期保留余量，否则会触发
-  "Cannot change buffer length on the fly" 并终止发射线程；
+- 非循环 TX 缓冲建立后长度不可变。模拟源已连续调制为整块，
+  实录尾段和独立调用仍由后端处理非整块输入；
 - 送入 sdr.tx() 的数据必须已换算到 DAC 的 int16 满量程，见 to_dac_scale；
 - pyadi-iio 延迟导入，未安装或无硬件时不影响仿真模式运行。
 """
@@ -33,7 +32,7 @@ def to_dac_scale(iq: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(iq, dtype=np.complex64) * DAC_FULL_SCALE
 
 
-# AD9361 的 TX 模拟滤波器带宽贴着信号带宽设会被严重削顶：jammer_3 的
+# 保留历史实录的带宽下限。旧赛季三级波源的
 # 250 kHz 实测比 540 kHz 低 21 dB，端到端一帧都解不出；同一套功率参数下
 # 把带宽放到 540 kHz 就能稳定解调。所以这里设下限，而不是照抄信号带宽。
 TX_RF_BANDWIDTH_MIN_HZ = 540_000
@@ -210,7 +209,7 @@ class PlutoTx(TxBackend):
     def _push_once(self, iq: np.ndarray) -> None:
         sdr = self._ensure_device()
         data = to_dac_scale(iq)
-        if self._block_samples <= 0:
+        if self._block_samples <= 0 or (len(data) == self._block_samples and not self._pending.size):
             sdr.tx(data)
             return
 

@@ -18,17 +18,29 @@ from .crc import CRC8_INIT, CRC16_INIT, crc8, crc16
 SOF = 0xA5
 
 # 业务命令 ID
-CMD_ROBOT_POSITION = 0x0A01  # 敌方 6 台机器人坐标，12 × int16（x,y 单位 cm）
-CMD_ROBOT_HP = 0x0A02        # 6 台机器人血量，6 × uint16
+CMD_ROBOT_POSITION = 0x0A01  # 位置坐标（cm），含两组保留槽
+CMD_ROBOT_HP = 0x0A02        # 血量，含两组保留槽
 CMD_ROBOT_AMMO = 0x0A03      # 允许发弹量等，5 × uint16
 CMD_FIELD_STATUS = 0x0A04    # 场地状态：剩余金币、总金币、状态标志
-CMD_ROBOT_BUFF = 0x0A05      # 增益与哨兵姿态，固定 41 字节（表 1-48）
+CMD_ROBOT_BUFF = 0x0A05      # 增益、姿态、主要状态与装甲加固情报
 CMD_INTERFERENCE_KEY = 0x0A06  # 干扰密钥，6 字节 ASCII
 
-ALL_CMDS = (
-    CMD_ROBOT_POSITION, CMD_ROBOT_HP, CMD_ROBOT_AMMO,
-    CMD_FIELD_STATUS, CMD_ROBOT_BUFF, CMD_INTERFERENCE_KEY,
-)
+# 通信协议 §1.5 表 1-41 至 1-46，手动载荷和自动生成共用长度约束。
+CMD_PAYLOAD_LEN = {
+    CMD_ROBOT_POSITION: 24, CMD_ROBOT_HP: 12, CMD_ROBOT_AMMO: 10,
+    CMD_FIELD_STATUS: 12, CMD_ROBOT_BUFF: 47, CMD_INTERFERENCE_KEY: 6,
+}
+ALL_CMDS = tuple(CMD_PAYLOAD_LEN)
+SERIAL_OVERHEAD = 9
+
+
+def normalize_key(key_text: str, pad_char: str = "0") -> str:
+    length = CMD_PAYLOAD_LEN[CMD_INTERFERENCE_KEY]
+    if not key_text.isascii() or not key_text.isalnum() or len(key_text) > length:
+        raise ValueError(f"密钥必须为 1 至 {length} 个 ASCII 字母或数字")
+    if len(pad_char) != 1 or not pad_char.isascii() or not pad_char.isalnum():
+        raise ValueError("补位符必须为单个 ASCII 字母或数字")
+    return key_text.ljust(length, pad_char)
 
 
 @dataclass(frozen=True)
@@ -63,48 +75,49 @@ class SerialFrameBuilder:
         self._seq = (self._seq + 1) & 0xFF
         return frame
 
-    # ---- 语义化业务载荷构造（字段定义对齐 RMUC2026 规则） ----
+    # 语义化入口清零保留槽，原始 HEX 测试仍可通过 pack 发送自定义数据。
 
     def pack_position(self, coords_cm: Iterable[int]) -> bytes:
-        """coords_cm 为 12 个 int16：6 台机器人的 (x, y)。"""
+        """槽位顺序为重装、保留、3 号、4 号、保留、哨兵。"""
         values = list(coords_cm)
         if len(values) != 12:
-            raise ValueError("坐标必须为 12 个 int16（6 台 × x,y）")
+            raise ValueError("坐标必须为 12 个 int16（6 组 x,y）")
+        values[2:4] = values[8:10] = [0, 0]
         return self.pack(CMD_ROBOT_POSITION, struct.pack("<12h", *values))
 
     def pack_hp(self, hps: Iterable[int]) -> bytes:
         values = list(hps)
         if len(values) != 6:
             raise ValueError("血量必须为 6 个 uint16")
+        values[1] = values[4] = 0
         return self.pack(CMD_ROBOT_HP, struct.pack("<6H", *values))
 
     def pack_ammo(self, ammos: Iterable[int]) -> bytes:
         values = list(ammos)
         if len(values) != 5:
             raise ValueError("弹量必须为 5 个 uint16")
+        values[3] = 0
         return self.pack(CMD_ROBOT_AMMO, struct.pack("<5H", *values))
 
-    def pack_field_status(self, remain_coins: int, total_coins: int, status_flags: int) -> bytes:
+    def pack_field_status(self, remain_coins: int, total_coins: int, status_flags: int,
+                          terrain_flags: int = 0) -> bytes:
         return self.pack(
             CMD_FIELD_STATUS,
-            struct.pack("<HHI", remain_coins & 0xFFFF, total_coins & 0xFFFF, status_flags & 0xFFFFFFFF),
+            struct.pack("<HHII", remain_coins, total_coins, status_flags & 0xFFFFFF,
+                        terrain_flags & 0x3FFFFFFF),
         )
 
     def pack_buff(self, payload: bytes) -> bytes:
-        """0x0A05 载荷固定 41 字节（协议 V2.0.0 表 1-48：5 台机器人 × 7B 增益 + 6B）。"""
-        if len(payload) != 41:
-            raise ValueError("0x0A05 载荷必须为 41 字节")
-        return self.pack(CMD_ROBOT_BUFF, payload)
+        length = CMD_PAYLOAD_LEN[CMD_ROBOT_BUFF]
+        if len(payload) != length:
+            raise ValueError(f"0x0A05 载荷必须为 {length} 字节")
+        data = bytearray(payload)
+        data[7:14] = bytes(7)
+        data[37] = 0
+        return self.pack(CMD_ROBOT_BUFF, bytes(data))
 
     def pack_key(self, key_text: str, pad_char: str = "0") -> bytes:
-        """干扰密钥固定 6 字节 ASCII（表 1-49），不足右侧补 pad_char。
-
-        补位只是兜底：正常路径上密钥在状态层就已补齐到 6 位，
-        这样界面显示的串与真正发出去的那 6 个字节才是同一个东西。
-        """
-        pad = (pad_char or "0")[:1].encode("ascii") or b"0"
-        raw = key_text[:6].encode("ascii", errors="ignore").ljust(6, pad)
-        return self.pack(CMD_INTERFERENCE_KEY, raw)
+        return self.pack(CMD_INTERFERENCE_KEY, normalize_key(key_text, pad_char).encode("ascii"))
 
 
 class SerialFrameDecoder:
@@ -114,7 +127,8 @@ class SerialFrameDecoder:
     解码失败时从 SOF 后一字节继续搜索，实现自动重同步。
     """
 
-    def __init__(self, max_payload_len: int = 200) -> None:
+    def __init__(self, max_payload_len: int = 200, *, expected_lengths: Optional[dict] = None) -> None:
+        self._expected_lengths = expected_lengths
         self._buf = bytearray()
         self._max_payload_len = max_payload_len
 
@@ -147,6 +161,12 @@ class SerialFrameDecoder:
             return None, 1  # 帧头无效，SOF 后移一字节继续搜
         if data_len > self._max_payload_len:
             return None, 1
+        # 随机填充可能碰巧构成合法帧头，先按链路的命令和长度过滤。
+        if self._expected_lengths is not None:
+            if len(buf) < 7:
+                return None, 0
+            if self._expected_lengths.get(struct.unpack_from("<H", buf, 5)[0]) != data_len:
+                return None, 1
         # 3. 等待完整帧：帧头 5B + cmd 2B + payload + CRC16 2B
         total = 5 + 2 + data_len + 2
         if len(buf) < total:

@@ -409,7 +409,7 @@ def test_service_unified_spectrum_for_sim_info_and_jammer(service):
             time.sleep(0.05)
         snap = service.snapshot(include_waterfall=True)
         assert snap["spectrum"]["info"]["freq_hz"] == 433_200_000
-        assert snap["spectrum"]["jammer"]["freq_hz"] == 432_200_000
+        assert snap["spectrum"]["jammer"]["freq_hz"] == 432_700_000
         assert len(snap["spectrum"]["info"]["spectrum_bins"]) == 256
         assert len(snap["spectrum"]["jammer"]["spectrum_bins"]) == 256
     finally:
@@ -454,6 +454,7 @@ def test_web_api_upload_companion_config_seek_and_delete(service):
         assert status == 200
         text = html.decode("utf-8")
         assert "双路频谱对比" in text
+        assert "RMUC 2027" in text and "rf_profiles_2026" not in text
         assert "无线电实录" in text
 
         # 2. 流式上传二进制 IQ（无需 python-multipart）
@@ -479,6 +480,7 @@ def test_web_api_upload_companion_config_seek_and_delete(service):
                 "metadata": {
                     "sample_rate_hz": 1_000_000,
                     "center_frequency_hz": 433_920_000,
+                    "season": 2026,
                     "bandwidth_hz": 540_000,
                     "team": "blue",
                 },
@@ -486,6 +488,7 @@ def test_web_api_upload_companion_config_seek_and_delete(service):
         )
         assert status == 200, raw.decode("utf-8", errors="replace")
         assert json.loads(raw)["replay"]["effective_freq_hz"] == 433_920_000
+        assert json.loads(raw)["replay"]["recording_season"] == 2026
         status, _ = _http_req(
             base, "POST", "/api/info/replay/companion",
             json_body={"metadata": {"sample_rate_hz": 2_000_000}, "recording_id": recording_id + 1},

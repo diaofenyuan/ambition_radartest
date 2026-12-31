@@ -1,21 +1,25 @@
 # -*- coding: utf-8 -*-
 """赛季参数与设备配置加载。
 
-设计要点：规则参数（频点/带宽/调制）与设备参数分离，赛季更替只换 YAML；
+设计要点：规则参数（频点/带宽/调制）与设备参数分离，装载时校验空口格式与业务帧长度；
 频偏不直接写死，由带宽按规则公式推导（f_dev = BW/2 - 码率），保证换赛季后自洽。
 """
 
 from __future__ import annotations
 
-import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict
 
 import yaml
 
+from .protocol.air_frame import (
+    ACCESS_CODE_INFO, ACCESS_CODE_INTERFERE, AIR_HEADER, AIR_PAYLOAD_LEN, AIR_CYCLES_PER_SEC,
+)
+from .protocol.serial_frame import CMD_INTERFERENCE_KEY, CMD_PAYLOAD_LEN, CMD_ROBOT_BUFF, SERIAL_OVERHEAD
+
 ROOT = Path(__file__).resolve().parent.parent
-RF_PROFILES_PATH = ROOT / "config" / "rf_profiles_2026.yaml"
+RF_PROFILES_PATH = ROOT / "config" / "rf_profiles_2027.yaml"
 DEVICES_PATH = ROOT / "config" / "devices.yaml"
 
 
@@ -33,7 +37,7 @@ class RfProfile:
 
     @property
     def freq_deviation_hz(self) -> float:
-        """2-GFSK 频偏：带宽半宽减去码率，对齐规则表 5-23 的 sensitivity 推导。"""
+        """2-GFSK 频偏：带宽半宽减去码率，对齐规则附录 1 的 sensitivity 推导。"""
         return self.bandwidth_hz / 2 - self.bit_rate_hz
 
 
@@ -56,6 +60,8 @@ class SeasonConfig:
     modulation: ModulationParams
     access_code_info: bytes
     access_code_interfere: bytes
+    air_header: bytes
+    air_payload_len: int
     cycles_per_sec: int
     key_len: int
     key_pad_char: str
@@ -81,6 +87,19 @@ def load_season_config(path: Path = RF_PROFILES_PATH) -> SeasonConfig:
     )
     air = raw["air_protocol"]
     biz = raw["business"]
+    header = bytes.fromhex(air["header"])
+    payload_len = int(air["payload_len"])
+    info_code = bytes.fromhex(air["access_code_info"])
+    jammer_code = bytes.fromhex(air["access_code_interfere"])
+    if (raw["season"], info_code, jammer_code, header, payload_len, air["cycles_per_sec"]) != (
+            2027, ACCESS_CODE_INFO, ACCESS_CODE_INTERFERE, AIR_HEADER, AIR_PAYLOAD_LEN, AIR_CYCLES_PER_SEC):
+        raise ValueError("空口配置与 RMUC 2027 协议不一致")
+    info_bytes = sum(n + SERIAL_OVERHEAD for cmd, n in CMD_PAYLOAD_LEN.items()
+                     if cmd != CMD_INTERFERENCE_KEY)
+    if (biz["info_bytes_per_cycle"] != info_bytes or biz["jammer_bytes_per_cycle"] != 135
+            or biz["buff_payload_lens"] != [CMD_PAYLOAD_LEN[CMD_ROBOT_BUFF]]
+            or biz["key_len_ascii"] != CMD_PAYLOAD_LEN[CMD_INTERFERENCE_KEY]):
+        raise ValueError("业务配置与 RMUC 2027 帧长或推送速率不一致")
     profiles: Dict[str, Dict[str, RfProfile]] = {}
     for team, waves in raw["rf_profiles"].items():
         profiles[team] = {
@@ -92,11 +111,15 @@ def load_season_config(path: Path = RF_PROFILES_PATH) -> SeasonConfig:
             )
             for wave, spec in waves.items()
         }
+    if profiles["red"] != profiles["blue"]:
+        raise ValueError("RMUC 2027 红蓝双方共用一组频点和调制参数")
     return SeasonConfig(
         season=int(raw["season"]),
         modulation=modulation,
-        access_code_info=bytes.fromhex(air["access_code_info"]),
-        access_code_interfere=bytes.fromhex(air["access_code_interfere"]),
+        access_code_info=info_code,
+        access_code_interfere=jammer_code,
+        air_header=header,
+        air_payload_len=payload_len,
         cycles_per_sec=int(air["cycles_per_sec"]),
         key_len=int(biz["key_len_ascii"]),
         key_pad_char=str(biz["key_pad_char"]),

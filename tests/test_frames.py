@@ -3,9 +3,11 @@
 
 import os
 
+import pytest
+
 from radar_tx.protocol.air_frame import (
     AIR_FRAME_LEN, AIR_HEADER, AIR_PAYLOAD_LEN, ACCESS_CODE_INFO,
-    ACCESS_CODE_INTERFERE, AirStreamChunker, build_air_packet,
+    ACCESS_CODE_INTERFERE, AirStreamChunker, AirStreamDecoder, build_air_packet,
     bytes_to_bits, extract_air_payloads,
 )
 from radar_tx.protocol.serial_frame import (
@@ -26,32 +28,31 @@ def test_serial_frame_roundtrip():
     assert decoded[1].payload == b"AB1200"  # 密钥不足 6 位右侧补 '0'
 
 
-def test_buff_payload_is_41_bytes():
-    # 0x0A05 载荷固定 41 字节（协议 V2.0.0 表 1-48）
+def test_buff_and_field_layout():
     builder = SerialFrameBuilder()
-    frame = builder.pack_buff(os.urandom(41))
-    assert len(frame) == 41 + 9
-    try:
-        builder.pack_buff(os.urandom(36))
-        assert False, "36 字节载荷应被拒绝"
-    except ValueError:
-        pass
+    payload = bytes(range(47))
+    stream = builder.pack_field_status(1, 2, 0x123456, 0x12345678) + builder.pack_buff(payload)
+    field, buff = SerialFrameDecoder().feed(stream)
+    assert field.payload == bytes.fromhex("010002005634120078563412")
+    assert len(buff.payload) == 47
+    assert buff.payload[7:14] == bytes(7) and buff.payload[37] == 0
+    assert buff.payload[41:] == payload[41:]
+    with pytest.raises(ValueError):
+        builder.pack_buff(bytes(41))
 
 
-def test_key_frame_is_exactly_one_air_payload():
-    # 密钥帧 5+2+6+2 = 15 字节，恰好装入单个空口载荷
-    builder = SerialFrameBuilder()
-    assert len(builder.pack_key("ABCDEF")) == AIR_PAYLOAD_LEN
+def test_key_frame_is_shorter_than_air_payload():
+    assert len(SerialFrameBuilder().pack_key("ABCDEF")) == 15 < AIR_PAYLOAD_LEN
 
 
 def test_stream_chunker_continuity():
-    # 信息波 140B/周期不整除 15B：切片余量必须跨周期延续（规则：数据流连续切分）
     chunker = AirStreamChunker(ACCESS_CODE_INFO)
-    total_packets = 0
-    for _ in range(3):
-        total_packets += len(chunker.feed(os.urandom(140)))
-    # 3 周期共 420B → 恰好 28 个空口包
-    assert total_packets == 28
+    data = os.urandom(1050)
+    packets = []
+    for i in range(7):
+        packets.extend(chunker.feed(data[i * 150:(i + 1) * 150]))
+    assert len(packets) == 50
+    assert b"".join(p[6:] for p in packets) == data
 
 
 def test_cross_packet_sliding_decode():
@@ -68,11 +69,21 @@ def test_cross_packet_sliding_decode():
     assert decoded[0].payload == b"KEY001"
 
 
-def test_air_packet_structure_and_extraction():
-    packet = build_air_packet(ACCESS_CODE_INFO, bytes(range(15)))
-    assert len(packet) == AIR_FRAME_LEN
-    assert packet[:8] == ACCESS_CODE_INFO
-    assert packet[8:12] == AIR_HEADER
+@pytest.mark.parametrize("code, prefix", [
+    (ACCESS_CODE_INFO, "2f6f4c740015"),
+    (ACCESS_CODE_INTERFERE, "16e8d3770015"),
+])
+def test_air_packet_structure_and_extraction(code, prefix):
+    payload = bytes(range(21))
+    packet = build_air_packet(code, payload)
+    assert len(packet) == AIR_FRAME_LEN == 27
+    assert packet == bytes.fromhex(prefix) + payload
+    assert AIR_HEADER == b"\x00\x15"
     bits = bytes_to_bits(packet)
-    payloads = extract_air_payloads(bits, bytes_to_bits(ACCESS_CODE_INFO))
-    assert payloads == [bytes(range(15))]
+    sync = bytes_to_bits(code)
+    assert extract_air_payloads(bits, sync) == [payload]
+    assert not extract_air_payloads(bytes_to_bits(code + b"\x15\x00" + payload), sync)
+    for cut in range(1, 216):
+        decoder = AirStreamDecoder(sync)
+        assert not decoder.feed([1, 0, 0] + bits[:cut])
+        assert decoder.feed(bits[cut:]) == [payload]

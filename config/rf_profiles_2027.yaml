@@ -1,0 +1,37 @@
+# RMUC 2027 规则手册 V1.1.0 附录 1、通信协议 V1.0.0 §1.5
+season: 2027
+
+modulation:
+  type: 2-GFSK
+  sample_rate_hz: 1000000
+  samples_per_symbol: 47
+  gfsk_bt: 0.35
+  gaussian_span_symbols: 4
+
+air_protocol:
+  access_code_info: "2F6F4C74"
+  access_code_interfere: "16E8D377"
+  header: "0015"
+  payload_len: 21
+  cycles_per_sec: 10
+
+business:
+  key_len_ascii: 6
+  key_pad_char: "0"
+  buff_payload_lens: [47]
+  info_bytes_per_cycle: 150
+  jammer_bytes_per_cycle: 135
+
+# 红蓝共用频点。功率为规则标称值，硬件衰减在 devices.yaml 单独配置。
+rf_profiles:
+  red: &shared
+    info:     { freq_hz: 433200000, bandwidth_hz: 540000, power_dbm: -60 }
+    jammer_1: { freq_hz: 432700000, bandwidth_hz: 540000, power_dbm: -40 }
+    jammer_2: { freq_hz: 432900000, bandwidth_hz: 540000, power_dbm: -40 }
+    jammer_3: { freq_hz: 433100000, bandwidth_hz: 540000, power_dbm: -40 }
+  blue: *shared
+
+tx_limits:
+  attenuation_db_min: 0
+  attenuation_db_max: 89
+  default_attenuation_db: 40

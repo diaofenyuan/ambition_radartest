@@ -65,6 +65,19 @@ def _opt_side(value: Any) -> Optional[str]:
     return None
 
 
+def _recording_season(meta: Optional[dict], filename: str) -> Optional[int]:
+    # 优先采用实录标注，频点在赛季间可能相同，不能用来判断协议版本。
+    meta = meta or {}
+    source = meta.get("source")
+    if not isinstance(source, dict):
+        source = {}
+    year = _opt_int(meta.get("season") or source.get("season"))
+    if year:
+        return year
+    name = f"{filename} {source.get('name', '')}".lower()
+    return next((y for y in (2026, 2027) if f"rm{y}" in name or f"rmuc{y}" in name), None)
+
+
 def parse_companion_metadata(
     meta: Any,
     iq_filename: str,
@@ -290,6 +303,7 @@ class IqRecordingPlayer:
         self._mm: Optional[np.memmap] = None
 
         self._filename: str = ""
+        self._recording_season: Optional[int] = None
         self._companion_name: str = ""
         self._meta_kind: str = ""
         self._size_bytes: int = 0
@@ -364,6 +378,7 @@ class IqRecordingPlayer:
             self._file_path = file_path
             self._mm = mm
             self._filename = filename
+            self._recording_season = _recording_season(companion_meta, filename)
             self._recording_id += 1
             self._size_bytes = size_bytes
             self._sample_count = sample_count
@@ -415,6 +430,7 @@ class IqRecordingPlayer:
             if recording_id is not None and recording_id != self._recording_id:
                 raise ValueError("当前 IQ 实录已更换，请重新选择配套 JSON")
             parsed = parse_companion_metadata(meta, self._filename, self._size_bytes)
+            self._recording_season = _recording_season(meta, self._filename)
             self._companion_name = companion_name or "companion.json"
             self._meta_kind = parsed["kind"]
             self._sample_rate_hz = int(parsed["sample_rate_hz"])
@@ -530,6 +546,7 @@ class IqRecordingPlayer:
             self._close_memmap_locked()
             self._file_path = None
             self._filename = ""
+            self._recording_season = None
             self._companion_name = ""
             self._meta_kind = ""
             self._size_bytes = 0
@@ -696,6 +713,7 @@ class IqRecordingPlayer:
             return {
                 "loaded": loaded,
                 "filename": self._filename,
+                "recording_season": self._recording_season,
                 "recording_id": self._recording_id if loaded else None,
                 "companion_name": self._companion_name,
                 "meta_kind": self._meta_kind,
