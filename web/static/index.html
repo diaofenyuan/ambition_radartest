@@ -82,6 +82,7 @@
   .cmd input.hex { flex: 1; min-width: 0; }
   .cmd .tag { margin-left: auto; }
   .kv > span:first-child { flex-shrink: 0; }
+  #infoGain, #jamGain { display: block; font-variant-numeric: tabular-nums; }
   #infoLoopback, #jamLoopback { line-height: 1.6; }
   #muteBtn { margin-left: auto; }
   @media (max-width: 1060px) {
@@ -296,10 +297,10 @@
       </h2>
       <div class="kv"><span>发射设备</span><span id="infoDev">--</span></div>
       <div class="kv"><span>频点 / 带宽 / 标称功率</span><span id="infoRf">--</span></div>
-      <div class="kv"><span>发射衰减</span>
-        <span><input type="range" id="infoAtt" min="0" max="89" value="40">
+      <div class="kv"><span>发射衰减 <small id="infoGain">设定增益 -60 dB</small></span>
+        <span><input type="range" id="infoAtt" min="0" max="89" value="60">
         <input type="number" class="attnum" id="infoAttVal" min="0" max="89" step="1"
-               value="40" inputmode="numeric" title="可直接输入 0–89 dB，回车或点空白处生效"> dB</span></div>
+               value="60" inputmode="numeric" title="可直接输入 0–89 dB，回车或点空白处生效"> dB</span></div>
       <div class="row">
         <button class="primary" id="infoStartBtn">开始发射</button>
         <button id="infoStopBtn">停止</button>
@@ -388,7 +389,7 @@
         <span class="tag" id="jamRunTag">已停止</span></h2>
       <div class="kv"><span>发射设备</span><span id="jamDev">--</span></div>
       <div class="kv"><span>频点 / 带宽 / 标称功率</span><span id="jamRf">--</span></div>
-      <div class="kv"><span>发射衰减</span>
+      <div class="kv"><span>发射衰减 <small id="jamGain">设定增益 -40 dB</small></span>
         <span><input type="range" id="jamAtt" min="0" max="89" value="40">
         <input type="number" class="attnum" id="jamAttVal" min="0" max="89" step="1"
                value="40" inputmode="numeric" title="可直接输入 0–89 dB，回车或点空白处生效"> dB</span></div>
@@ -1410,6 +1411,8 @@ function render(s) {
   // 正在键盘编辑时同理——否则输入框会在打字途中被推送复位
   if (!attPending.info && !attEditing.info) $("infoAttVal").value = s.info.attenuation_db;
   if (!attPending.jammer && !attEditing.jammer) $("jamAttVal").value = s.jammer.attenuation_db;
+  $("infoGain").textContent = `设定增益 ${-s.info.attenuation_db} dB`;
+  $("jamGain").textContent = `设定增益 ${-s.jammer.attenuation_db} dB`;
 
   const infoPower = s.info_source === "replay" ? "实录" : fmtDbm(s.info.power_dbm);
   $("infoRf").textContent = `${fmtFreq(s.info.freq_hz)} / ${fmtBw(s.info.bandwidth_hz)} / ${infoPower}`;

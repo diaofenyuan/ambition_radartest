@@ -8,10 +8,11 @@
 
 mode: sim
 
+# 衰减以正值保存，Pluto 下发时取负值作为硬件增益（dB）。
 info_tx:
   name: "信息波发射板"
   uri: "ip:192.168.2.1"
-  attenuation_db: 40
+  attenuation_db: 60
 
 jammer_tx:
   name: "干扰波发射板"

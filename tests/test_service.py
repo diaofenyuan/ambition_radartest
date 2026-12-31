@@ -35,6 +35,19 @@ def service():
     svc.shutdown()
 
 
+def test_2027_startup_gains(service):
+    class FakeSdr:
+        tx_hardwaregain_chan0 = 0
+
+    snap = service.snapshot()
+    for wave, gain in (("info", -60), ("jammer", -40)):
+        assert not snap[wave]["running"]
+        assert snap[wave]["power_dbm"] == gain
+        sdr = FakeSdr()
+        _set_tx_gain(sdr, snap[wave]["attenuation_db"])
+        assert sdr.tx_hardwaregain_chan0 == gain
+
+
 def test_unknown_command_id_rejected(service):
     # 0x0A06 属于干扰波密钥、0xFFFF 非法：都必须抛 ValueError 由接口层转 400
     with pytest.raises(ValueError):

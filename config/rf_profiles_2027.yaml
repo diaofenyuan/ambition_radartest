@@ -34,4 +34,3 @@ rf_profiles:
 tx_limits:
   attenuation_db_min: 0
   attenuation_db_max: 89
-  default_attenuation_db: 40
